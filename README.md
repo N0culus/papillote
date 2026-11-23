@@ -160,6 +160,19 @@ Il lance **25 réservations simultanées** du même article et vérifie qu'**une
 
 ---
 
+## Installer Papillote sur smartphone
+
+Papillote est une **PWA** : elle s'installe depuis le navigateur, gratuitement, sans store.
+
+- **Android (Chrome)** : ouvre le site → menu ⋮ → **Installer l'application** (ou « Ajouter à l'écran d'accueil »).
+- **iPhone / iPad (Safari)** : ouvre le site → bouton Partager ⬆️ → **Sur l'écran d'accueil**.
+
+À savoir :
+- **Sur iPhone, l'appli installée a son propre stockage**, séparé de Safari. Une liste créée dans Safari n'apparaît pas dans l'appli installée : ouvre ton **lien propriétaire** depuis l'appli (ou crée la liste directement dedans). Pense donc à sauvegarder ce lien.
+- Hors connexion, seule l'interface s'affiche : les listes et réservations nécessitent internet. Aucune donnée n'est mise en cache par le service worker ([sw.js](sw.js)).
+- Après une mise à jour du site, ferme et rouvre l'appli pour récupérer la nouvelle version.
+- Une vraie application des stores (APK / App Store) serait possible plus tard en enveloppant ce site (Capacitor), mais elle demande des outils et, pour iOS, un compte développeur payant : la PWA est le choix gratuit.
+
 ## Comment fonctionne la sécurité
 
 **Pas de comptes : deux secrets par liste.** À la création, la base génère (avec `gen_random_bytes`, 32 octets = 256 bits, encodés url-safe) :

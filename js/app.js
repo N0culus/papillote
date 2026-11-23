@@ -31,6 +31,11 @@ function setupScreen(message) {
   );
 }
 
+// Rend l'appli installable et utilisable hors connexion (coquille uniquement, jamais les données).
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
 async function main() {
   try {
     await getClient();
