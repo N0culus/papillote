@@ -341,3 +341,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
   .site-header { flex-wrap: wrap; }
   .account .btn-small { padding: 0.35rem 0.7rem; }
 }
+
+/* ---- Page confidentialité ---- */
+.legal { max-width: 46rem; }
+.legal h1 { margin-top: 1.5rem; }
+.legal h2 { margin-top: 1.5rem; }
+.legal li { margin-bottom: 0.4rem; }

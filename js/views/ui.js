@@ -62,7 +62,8 @@ export function shell(root, { headerRight = null } = {}) {
   const footer = h(
     'footer',
     { class: 'site-footer' },
-    'Papillote — gratuit, sans pub. Fait avec ♥ pour garder les surprises.',
+    'Papillote — gratuit, sans pub. Fait avec ♥ pour garder les surprises. ',
+    h('a', { href: 'confidentialite.html' }, 'Confidentialité'),
   );
   root.append(header, main, footer);
   return main;
