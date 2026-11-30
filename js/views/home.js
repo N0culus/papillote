@@ -90,7 +90,7 @@ async function renderAccount(box, ctx) {
     listSection('Partagées avec moi', 'shared-title', data.shared, (l) => [
       h('a', { class: 'btn btn-primary btn-small', href: `#/s/${l.share_secret}` }, 'Voir la liste'),
     ], 'Quand quelqu’un t’envoie un lien de partage, ouvre-le en étant connecté : la liste apparaîtra ici.'),
-    unclaimed.length ? deviceLists(unclaimed, { claim: true }) : null,
+    ...(unclaimed.length ? [deviceLists(unclaimed, { claim: true })] : []), // jamais de null : replaceChildren l'afficherait
   );
 }
 
