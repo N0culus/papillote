@@ -1,5 +1,49 @@
 // Éléments d'interface partagés entre les vues.
-import { h } from '../utils.js';
+import { h, toast } from '../utils.js';
+import { currentUser, firstName, signInWithGoogle, signOut } from '../auth.js';
+
+export function googleButton(label = 'Se connecter avec Google', cls = 'btn btn-ghost btn-small') {
+  return h(
+    'button',
+    {
+      class: cls,
+      type: 'button',
+      onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          await signInWithGoogle();
+        } catch {
+          e.currentTarget.disabled = false;
+          toast('Connexion impossible pour le moment.', 'error');
+        }
+      },
+    },
+    h('span', { class: 'g-logo', 'aria-hidden': 'true' }, 'G'),
+    label,
+  );
+}
+
+function accountArea() {
+  const user = currentUser();
+  if (!user) return h('div', { class: 'account' }, googleButton('Se connecter'));
+  return h(
+    'div',
+    { class: 'account' },
+    h('a', { class: 'account-name', href: '#/', title: 'Mes listes' }, `👤 ${firstName(user) || 'Mon compte'}`),
+    h(
+      'button',
+      {
+        class: 'btn btn-ghost btn-small',
+        type: 'button',
+        onclick: async () => {
+          await signOut();
+          toast('Tu es déconnecté·e');
+        },
+      },
+      'Déconnexion',
+    ),
+  );
+}
 
 /** Crée en-tête + <main> + pied de page dans root, renvoie <main>. */
 export function shell(root, { headerRight = null } = {}) {
@@ -12,13 +56,13 @@ export function shell(root, { headerRight = null } = {}) {
       h('img', { src: 'assets/logo.svg', alt: '', width: 44, height: 29 }),
       h('span', null, 'Papillote'),
     ),
-    headerRight,
+    h('div', { class: 'header-right' }, headerRight, accountArea()),
   );
   const main = h('main', { id: 'main', class: 'container', tabindex: '-1' });
   const footer = h(
     'footer',
     { class: 'site-footer' },
-    'Papillote — gratuit, sans compte, sans pub. Fait avec ♥ pour garder les surprises.',
+    'Papillote — gratuit, sans pub. Fait avec ♥ pour garder les surprises.',
   );
   root.append(header, main, footer);
   return main;

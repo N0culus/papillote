@@ -3,7 +3,7 @@
 // (listes, réservations, temps réel) sont d'une autre origine et ne passent pas par ici.
 // Stratégie "réseau d'abord" : on a toujours la dernière version quand on est en ligne.
 
-const CACHE = 'papillote-shell-v1';
+const CACHE = 'papillote-shell-v2';
 const SHELL = [
   './',
   'index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   'css/style.css',
   'js/app.js',
   'js/api.js',
+  'js/auth.js',
   'js/realtime.js',
   'js/router.js',
   'js/store.js',
@@ -45,7 +46,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok) {
+        // jamais d'URL avec paramètres en cache (ex. ?code=... au retour de la connexion Google)
+        if (res.ok && !url.search) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));
         }

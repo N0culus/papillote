@@ -5,7 +5,23 @@ import * as realtime from '../realtime.js';
 import { navigate } from '../router.js';
 import { setTheme, burst, OCCASION_LABELS } from '../theme.js';
 import { h, formatPrice, hostOf, toast, announce, debounce } from '../utils.js';
-import { shell, skeletonCards, errorState } from './ui.js';
+import { shell, skeletonCards, errorState, googleButton } from './ui.js';
+import { currentUser, firstName } from '../auth.js';
+
+function spoilerScreen(root, title, editHref, occasion) {
+  setTheme(occasion);
+  document.title = 'Attention — c’est ta liste — Papillote';
+  shell(root).append(
+    h(
+      'section',
+      { class: 'empty spoil', role: 'alert' },
+      h('div', { class: 'empty-emoji', 'aria-hidden': 'true' }, '🙈'),
+      h('h1', null, 'Attention, c’est ta liste : la surprise serait gâchée'),
+      h('p', null, title ? `Tu as ouvert le lien de partage de « ${title} ». Pour ne rien découvrir, les réservations ne sont pas affichées.` : 'Tu as ouvert le lien de partage d’une de tes listes. Pour ne rien découvrir, les réservations ne sont pas affichées.'),
+      h('a', { class: 'btn btn-primary btn-lg', href: editHref }, editHref === '#/' ? 'Retour à mes listes' : 'Revenir à l’édition de ma liste'),
+    ),
+  );
+}
 
 const FALLBACK_REFRESH_MS = 30_000;
 
@@ -14,18 +30,7 @@ export async function sharedView(root, { secret }, ctx) {
   // télécharge même pas les réservations.
   const mine = store.findByShareSecret(secret);
   if (mine) {
-    setTheme(mine.occasion);
-    document.title = 'Attention — c’est ta liste — Papillote';
-    shell(root).append(
-      h(
-        'section',
-        { class: 'empty spoil', role: 'alert' },
-        h('div', { class: 'empty-emoji', 'aria-hidden': 'true' }, '🙈'),
-        h('h1', null, 'Attention, c’est ta liste : la surprise serait gâchée'),
-        h('p', null, `Tu as ouvert le lien de partage de « ${mine.title} ». Pour ne rien découvrir, les réservations ne sont pas affichées.`),
-        h('a', { class: 'btn btn-primary btn-lg', href: `#/o/${mine.owner_secret}` }, 'Revenir à l’édition de ma liste'),
-      ),
-    );
+    spoilerScreen(root, mine.title, `#/o/${mine.owner_secret}`, mine.occasion);
     return;
   }
 
@@ -41,6 +46,12 @@ export async function sharedView(root, { secret }, ctx) {
     data = await api.sharedGetList(secret);
   } catch (e) {
     if (!ctx.alive()) return;
+    if (e.code === 'own_list') {
+      // la base a reconnu le propriétaire connecté : aucune réservation n'a été envoyée
+      root.replaceChildren();
+      spoilerScreen(root, null, '#/', 'autre');
+      return;
+    }
     main.replaceChildren(
       errorState({
         title: e.code === 'not_found' ? 'Liste introuvable' : 'Impossible de charger la liste',
@@ -59,6 +70,7 @@ export async function sharedView(root, { secret }, ctx) {
   let signature = JSON.stringify(data);
   let seq = 0;
   const amounts = new Map(); // montants en cours de saisie, conservés entre deux rendus
+  const isMine = (r) => r.mine === true || store.isMine(r.id);
 
   const nameInput = h('input', {
     id: 'guest-name',
@@ -66,15 +78,54 @@ export async function sharedView(root, { secret }, ctx) {
     maxlength: 40,
     autocomplete: 'given-name',
     placeholder: 'Ton prénom',
-    value: store.getName(),
+    value: store.getName() || firstName(),
   });
   nameInput.addEventListener('input', debounce(() => store.setName(nameInput.value.trim()), 300));
 
   const heroEl = h('section', { class: 'guest-hero' });
   const itemsEl = h('div', { class: 'grid items-grid' });
 
+  // Connecté : la liste rejoint "Partagées avec moi" (plus besoin de garder le lien).
+  const user = currentUser();
+  const accountBar = h('div', { class: 'account-bar' });
+  const renderAccountBar = () => {
+    if (!user) {
+      accountBar.replaceChildren(
+        h('p', { class: 'hint' }, 'Astuce : connecte-toi pour retrouver cette liste sans le lien, sur tous tes appareils.'),
+        googleButton('Se connecter avec Google'),
+      );
+    } else if (data.is_member) {
+      accountBar.replaceChildren(
+        h('p', { class: 'hint' }, '✓ Cette liste est dans « Partagées avec moi ».'),
+        h('button', { class: 'link-btn', type: 'button', onclick: leave }, 'Retirer de mes listes'),
+      );
+    } else accountBar.replaceChildren();
+  };
+  async function leave() {
+    try {
+      await api.leaveList(secret);
+      toast('Liste retirée de ton compte (tu peux toujours y revenir avec le lien).');
+      navigate('#/');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+  if (user && !data.is_member) {
+    api
+      .joinList(secret)
+      .then(() => {
+        if (!ctx.alive()) return;
+        data.is_member = true;
+        renderAccountBar();
+        toast('Liste ajoutée à « Partagées avec moi » 🎁', 'success');
+      })
+      .catch(() => {});
+  }
+  renderAccountBar();
+
   main.replaceChildren(
     heroEl,
+    accountBar,
     h(
       'div',
       { class: 'card panel name-bar' },
@@ -143,7 +194,7 @@ export async function sharedView(root, { secret }, ctx) {
       const btn = h('button', { id: `b-${item.id}`, class: 'btn btn-primary btn-block', type: 'button', onclick: () => reserve(item, btn) }, 'Je le prends 🎁');
       return btn;
     }
-    if (store.isMine(r.id)) {
+    if (isMine(r)) {
       return h(
         'div',
         { class: 'state' },
@@ -175,7 +226,7 @@ export async function sharedView(root, { secret }, ctx) {
               'li',
               null,
               h('span', null, `${r.taker_name} — ${formatPrice(r.amount)}`),
-              store.isMine(r.id) ? h('button', { id: `c-${r.id}`, class: 'link-btn', type: 'button', onclick: (e) => cancel(r, e.currentTarget) }, 'Annuler') : null,
+              isMine(r) ? h('button', { id: `c-${r.id}`, class: 'link-btn', type: 'button', onclick: (e) => cancel(r, e.currentTarget) }, 'Annuler') : null,
             ),
           ),
         )
@@ -241,8 +292,8 @@ export async function sharedView(root, { secret }, ctx) {
   }
 
   async function cancel(reservation, btn) {
-    const token = store.getCancelToken(reservation.id);
-    if (!token) return;
+    const token = store.getCancelToken(reservation.id); // null si réservée avec le compte
+    if (!token && !reservation.mine) return;
     btn.disabled = true;
     try {
       await api.sharedCancel(secret, reservation.id, token);
@@ -263,7 +314,7 @@ export async function sharedView(root, { secret }, ctx) {
   // ----------------------------------------------------------- rafraîchissement
   function reservationIndex(d) {
     const map = new Map();
-    for (const item of d.items) for (const r of item.reservations) map.set(r.id, { who: r.taker_name, item: item.title, group: item.kind === 'group' });
+    for (const item of d.items) for (const r of item.reservations) map.set(r.id, { who: r.taker_name, item: item.title, group: item.kind === 'group', mine: isMine(r) });
     return map;
   }
 
@@ -290,8 +341,8 @@ export async function sharedView(root, { secret }, ctx) {
 
     if (!quiet) {
       const msgs = [];
-      for (const [id, r] of after) if (!before.has(id) && !store.isMine(id)) msgs.push(`${r.who} ${r.group ? 'participe à' : 'a pris'} « ${r.item} »`);
-      for (const [id, r] of before) if (!after.has(id) && !store.isMine(id)) msgs.push(`${r.who} a annulé « ${r.item} »`);
+      for (const [id, r] of after) if (!before.has(id) && !r.mine) msgs.push(`${r.who} ${r.group ? 'participe à' : 'a pris'} « ${r.item} »`);
+      for (const [id, r] of before) if (!after.has(id) && !r.mine) msgs.push(`${r.who} a annulé « ${r.item} »`);
       if (msgs.length) {
         const text = msgs.length > 2 ? `${msgs.length} changements dans la liste` : msgs.join(' · ');
         toast(`En direct : ${text}`, 'live');

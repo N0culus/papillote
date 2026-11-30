@@ -7,6 +7,13 @@
 -- =============================================================================
 
 begin;
+
+-- Comptes de test (supprimés par le ROLLBACK final)
+insert into auth.users (id) values
+  ('11111111-1111-4111-8111-111111111111'),
+  ('22222222-2222-4222-8222-222222222222'),
+  ('33333333-3333-4333-8333-333333333333');
+
 set local role anon;
 
 do $$
@@ -23,6 +30,16 @@ declare
   guest_view jsonb;
   keys text;
   n int;
+  u_owner constant uuid := '11111111-1111-4111-8111-111111111111';
+  u_guest constant uuid := '22222222-2222-4222-8222-222222222222';
+  u_other constant uuid := '33333333-3333-4333-8333-333333333333';
+  ow2 text;
+  sh2 text;
+  it_a uuid;
+  it_b uuid;
+  old_res jsonb;
+  acc_res jsonb;
+  mine jsonb;
 begin
   -- 1. Aucun accès direct aux tables ------------------------------------------
   begin
@@ -169,7 +186,113 @@ begin
     if sqlerrm <> 'not_found' then raise; end if;
   end;
 
-  -- 12. Limites de création de listes -----------------------------------------
+  -- 12. Comptes : migration d'une ancienne liste et règles d'accès -----------
+  -- Ancienne liste, créée sans compte, avec une réservation par jeton
+  l := public.create_list('Ancienne liste', 'noel');
+  ow2 := l->>'owner_secret';
+  sh2 := l->>'share_secret';
+  it_a := (public.owner_upsert_item(ow2, 'Livre')->>'id')::uuid;
+  it_b := (public.owner_upsert_item(ow2, 'Jeu')->>'id')::uuid;
+  old_res := public.shared_reserve(sh2, it_a, 'Mamie');
+  if (public.owner_get_list(ow2)->>'claimed')::boolean then
+    raise exception 'ECHEC: une liste sans compte apparaît rattachée';
+  end if;
+
+  -- anon ne peut pas appeler les fonctions de compte
+  begin
+    perform public.my_lists();
+    raise exception 'ECHEC: my_lists appelable sans être connecté';
+  exception when insufficient_privilege then null; end;
+
+  -- Le propriétaire se connecte et rattache sa liste
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  perform public.claim_list(ow2);
+  perform public.claim_list(ow2); -- idempotent
+  if not (public.owner_get_list(ow2)->>'owned_by_me')::boolean then
+    raise exception 'ECHEC: rattachement non pris en compte';
+  end if;
+  if jsonb_array_length(public.my_lists()->'owned') <> 1 then
+    raise exception 'ECHEC: la liste rattachée n''apparaît pas dans mes listes';
+  end if;
+  -- ... et la base lui refuse la vue invité (pas de spoil), même avec le bon lien
+  begin
+    perform public.shared_get_list(sh2);
+    raise exception 'ECHEC: le propriétaire connecté voit les réservations';
+  exception when others then
+    if sqlerrm <> 'own_list' then raise; end if;
+  end;
+  begin
+    perform public.shared_reserve(sh2, it_b, 'Moi');
+    raise exception 'ECHEC: le propriétaire peut réserver dans sa liste';
+  exception when others then
+    if sqlerrm <> 'own_list' then raise; end if;
+  end;
+  begin
+    perform public.join_list(sh2);
+    raise exception 'ECHEC: le propriétaire peut rejoindre sa liste comme invité';
+  exception when others then
+    if sqlerrm <> 'own_list' then raise; end if;
+  end;
+  -- une liste créée connecté appartient directement au compte
+  l := public.create_list('Liste du compte', 'autre');
+  if not (public.owner_get_list(l->>'owner_secret')->>'owned_by_me')::boolean then
+    raise exception 'ECHEC: une liste créée connecté n''appartient pas au compte';
+  end if;
+
+  -- Un autre compte ne peut pas voler la liste, même avec le owner_secret
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest, 'role', 'authenticated')::text, true);
+  begin
+    perform public.claim_list(ow2);
+    raise exception 'ECHEC: une liste déjà rattachée peut être volée';
+  exception when others then
+    if sqlerrm <> 'already_claimed' then raise; end if;
+  end;
+
+  -- Invité connecté : rejoint la liste, la retrouve, voit l'ancienne réservation
+  perform public.join_list(sh2);
+  perform public.join_list(sh2); -- idempotent
+  if jsonb_array_length(public.my_lists()->'shared') <> 1 then
+    raise exception 'ECHEC: la liste n''apparaît pas dans "partagées avec moi"';
+  end if;
+  if public.my_lists()::text ~ ow2 then
+    raise exception 'ECHEC: le owner_secret fuit vers un invité';
+  end if;
+  guest_view := public.shared_get_list(sh2);
+  if guest_view::text !~ 'Mamie' then raise exception 'ECHEC: ancienne réservation perdue'; end if;
+  if not (guest_view->>'is_member')::boolean then raise exception 'ECHEC: is_member faux'; end if;
+
+  -- Réservation liée au compte, annulable sans jeton par ce compte seulement
+  acc_res := public.shared_reserve(sh2, it_b, 'Léa');
+  select x into mine from jsonb_array_elements(public.shared_get_list(sh2)->'items') i,
+    jsonb_array_elements(i->'reservations') x where x->>'id' = acc_res->>'reservation_id';
+  if not (mine->>'mine')::boolean then raise exception 'ECHEC: réservation non marquée "mine"'; end if;
+
+  perform set_config('request.jwt.claims', json_build_object('sub', u_other, 'role', 'authenticated')::text, true);
+  begin
+    perform public.shared_cancel_reservation(sh2, (acc_res->>'reservation_id')::uuid, null);
+    raise exception 'ECHEC: un autre compte annule la réservation';
+  exception when others then
+    if sqlerrm <> 'not_found' then raise; end if;
+  end;
+  select x into mine from jsonb_array_elements(public.shared_get_list(sh2)->'items') i,
+    jsonb_array_elements(i->'reservations') x where x->>'id' = acc_res->>'reservation_id';
+  if (mine->>'mine')::boolean then raise exception 'ECHEC: "mine" vrai pour un autre compte'; end if;
+
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest, 'role', 'authenticated')::text, true);
+  perform public.shared_cancel_reservation(sh2, (acc_res->>'reservation_id')::uuid, null);
+  perform public.leave_list(sh2);
+  if jsonb_array_length(public.my_lists()->'shared') <> 0 then
+    raise exception 'ECHEC: leave_list sans effet';
+  end if;
+
+  -- Retour en invité sans compte : l'ancien jeton d'annulation marche toujours
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('role', 'anon', true);
+  perform public.shared_cancel_reservation(sh2, (old_res->>'reservation_id')::uuid, old_res->>'cancel_token');
+  perform public.owner_delete_list(ow2);
+
+  -- 13. Limites de création de listes -----------------------------------------
   -- Par visiteur (IP simulée via l'en-tête que Supabase fournit) : 5 par heure.
   perform set_config('request.headers', '{"cf-connecting-ip":"203.0.113.7"}', true);
   for n in 1..5 loop

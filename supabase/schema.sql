@@ -104,13 +104,16 @@ language sql
 stable
 set search_path = ''
 as $$
+  -- utilisateur connecté : on limite par compte, sinon par IP hachée
+  select 'u:' || auth.uid()::text where auth.uid() is not null
+  union all
   select md5(h) from (
     select nullif(btrim(coalesce(
       nullif(current_setting('request.headers', true), '')::json ->> 'cf-connecting-ip',
       nullif(current_setting('request.headers', true), '')::json ->> 'x-real-ip'
     )), '') as h
   ) t
-  where h is not null;
+  where h is not null and auth.uid() is null;
 $$;
 
 -- -----------------------------------------------------------------------------
@@ -170,6 +173,29 @@ create table if not exists public.rate_events (
 );
 create index if not exists rate_events_lookup_idx on public.rate_events (kind, key, created_at);
 
+-- ---- Comptes (Supabase Auth) : ajouts non destructifs -----------------------
+-- Les listes créées avant les comptes ont owner_id = null : elles continuent de
+-- fonctionner par lien et peuvent être rattachées à un compte (claim_list).
+alter table public.lists
+  add column if not exists owner_id uuid references auth.users (id) on delete set null;
+create index if not exists lists_owner_idx on public.lists (owner_id);
+
+-- Réservation faite par un utilisateur connecté : il peut l'annuler depuis
+-- n'importe quel appareil, sans jeton.
+alter table public.reservations
+  add column if not exists user_id uuid references auth.users (id) on delete set null;
+
+-- "Listes partagées avec moi" : un utilisateur connecté qui ouvre un lien de
+-- partage est ajouté ici. Ce n'est PAS un droit d'accès : l'accès reste le
+-- share_secret, que la base renvoie au membre pour qu'il n'ait plus à le garder.
+create table if not exists public.list_members (
+  list_id    uuid not null references public.lists (id) on delete cascade,
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (list_id, user_id)
+);
+create index if not exists list_members_user_idx on public.list_members (user_id);
+
 -- -----------------------------------------------------------------------------
 -- 3. Row Level Security : activée, sans AUCUNE policy + droits révoqués
 -- -----------------------------------------------------------------------------
@@ -178,11 +204,13 @@ alter table public.lists        enable row level security;
 alter table public.items        enable row level security;
 alter table public.reservations enable row level security;
 alter table public.rate_events  enable row level security;
+alter table public.list_members enable row level security;
 
 revoke all on table public.lists        from public, anon, authenticated;
 revoke all on table public.items        from public, anon, authenticated;
 revoke all on table public.reservations from public, anon, authenticated;
 revoke all on table public.rate_events  from public, anon, authenticated;
+revoke all on table public.list_members from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 4. Résolution des secrets (internes)
@@ -226,6 +254,18 @@ begin
   end if;
   return v;
 end;
+$$;
+
+-- Vrai si l'utilisateur connecté est le propriétaire de la liste.
+create or replace function public._is_list_owner(p_list_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null
+     and exists (select 1 from public.lists where id = p_list_id and owner_id = auth.uid());
 $$;
 
 -- -----------------------------------------------------------------------------
@@ -283,8 +323,9 @@ begin
 
   insert into public.rate_events (kind, key) values ('create_list', coalesce(v_client, '-'));
 
-  insert into public.lists (title, occasion)
-  values (v_title, v_occasion)
+  -- connecté : la liste appartient directement au compte (null sinon)
+  insert into public.lists (title, occasion, owner_id)
+  values (v_title, v_occasion, auth.uid())
   returning * into v;
 
   return jsonb_build_object(
@@ -316,6 +357,9 @@ begin
       'occasion', l.occasion,
       'share_secret', l.share_secret,
       'created_at', l.created_at,
+      -- rattachement à un compte (sert à proposer "Rattacher à mon compte")
+      'claimed', l.owner_id is not null,
+      'owned_by_me', l.owner_id is not null and l.owner_id = auth.uid(),
       'items', coalesce((
         select jsonb_agg(
           jsonb_build_object(
@@ -516,10 +560,19 @@ as $$
 declare
   v_id uuid := public._list_id_by_share(p_share_secret);
 begin
+  -- Garde-fou "pas de spoil" vérifié par la base : le propriétaire connecté
+  -- ne reçoit jamais les réservations, même en ouvrant son lien de partage.
+  if public._is_list_owner(v_id) then
+    raise exception 'own_list';
+  end if;
+
   return (
     select jsonb_build_object(
       'title', l.title,
       'occasion', l.occasion,
+      'is_member', exists (
+        select 1 from public.list_members m where m.list_id = l.id and m.user_id = auth.uid()
+      ),
       'items', coalesce((
         select jsonb_agg(
           jsonb_build_object(
@@ -535,7 +588,9 @@ begin
                 jsonb_build_object(
                   'id', r.id,
                   'taker_name', r.taker_name,
-                  'amount', r.amount
+                  'amount', r.amount,
+                  -- "c'est ma réservation" (utilisateur connecté) ; ne révèle rien aux autres
+                  'mine', r.user_id is not null and r.user_id = auth.uid()
                 )
                 order by r.created_at, r.id
               )
@@ -575,6 +630,10 @@ declare
   v_item public.items;
   v_res public.reservations;
 begin
+  if public._is_list_owner(v_list) then
+    raise exception 'own_list';
+  end if;
+
   select * into v_item
     from public.items
    where id = p_item_id and list_id = v_list
@@ -597,15 +656,15 @@ begin
     if exists (select 1 from public.reservations where item_id = v_item.id) then
       raise exception 'already_taken';
     end if;
-    insert into public.reservations (item_id, taker_name, amount, is_exclusive)
-    values (v_item.id, v_name, null, true)
+    insert into public.reservations (item_id, taker_name, amount, is_exclusive, user_id)
+    values (v_item.id, v_name, null, true, auth.uid())
     returning * into v_res;
   else
     if p_amount is null or p_amount <= 0 or p_amount > 1000000 then
       raise exception 'invalid_input';
     end if;
-    insert into public.reservations (item_id, taker_name, amount, is_exclusive)
-    values (v_item.id, v_name, round(p_amount, 2), false)
+    insert into public.reservations (item_id, taker_name, amount, is_exclusive, user_id)
+    values (v_item.id, v_name, round(p_amount, 2), false, auth.uid())
     returning * into v_res;
   end if;
 
@@ -622,7 +681,7 @@ $$;
 create or replace function public.shared_cancel_reservation(
   p_share_secret text,
   p_reservation_id uuid,
-  p_cancel_token text
+  p_cancel_token text default null
 )
 returns void
 language plpgsql
@@ -630,15 +689,20 @@ security definer
 set search_path = ''
 as $$
 begin
-  if p_share_secret is null or p_cancel_token is null
-     or char_length(p_share_secret) > 128 or char_length(p_cancel_token) > 128 then
+  if p_share_secret is null or char_length(p_share_secret) > 128
+     or (p_cancel_token is not null and char_length(p_cancel_token) > 128) then
     raise exception 'not_found';
   end if;
 
+  -- Annulation autorisée avec le jeton (invité sans compte) OU par le compte
+  -- qui a fait la réservation.
   delete from public.reservations r
    using public.items i, public.lists l
    where r.id = p_reservation_id
-     and r.cancel_token = p_cancel_token
+     and (
+       (p_cancel_token is not null and r.cancel_token = p_cancel_token)
+       or (auth.uid() is not null and r.user_id = auth.uid())
+     )
      and i.id = r.item_id
      and l.id = i.list_id
      and l.share_secret = p_share_secret;
@@ -646,6 +710,116 @@ begin
   if not found then
     raise exception 'not_found';
   end if;
+end;
+$$;
+
+-- ---- Comptes ------------------------------------------------------------------
+
+-- Mes listes (propriétaire) + listes partagées avec moi (membre).
+-- Le propriétaire récupère son owner_secret : c'est ce qui ouvre l'édition,
+-- comme avant. Le membre récupère le share_secret, qu'il connaissait déjà.
+create or replace function public.my_lists()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  return jsonb_build_object(
+    'owned', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'title', l.title, 'occasion', l.occasion,
+        'owner_secret', l.owner_secret, 'share_secret', l.share_secret,
+        'created_at', l.created_at
+      ) order by l.created_at desc)
+      from public.lists l where l.owner_id = v_uid
+    ), '[]'::jsonb),
+    'shared', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'title', l.title, 'occasion', l.occasion,
+        'share_secret', l.share_secret, 'joined_at', m.created_at
+      ) order by m.created_at desc)
+      from public.list_members m
+      join public.lists l on l.id = m.list_id
+      where m.user_id = v_uid
+        and l.owner_id is distinct from v_uid
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- Rattache une liste existante (créée sans compte) au compte connecté.
+-- Exige le owner_secret ; refuse si la liste appartient déjà à un autre compte.
+create or replace function public.claim_list(p_owner_secret text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_id uuid;
+  v_owner uuid;
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  v_id := public._list_id_by_owner(p_owner_secret);
+  select owner_id into v_owner from public.lists where id = v_id for update;
+  if v_owner is not null and v_owner <> v_uid then
+    raise exception 'already_claimed';
+  end if;
+  update public.lists set owner_id = v_uid where id = v_id;
+  -- le propriétaire ne doit pas apparaître comme invité de sa propre liste
+  delete from public.list_members where list_id = v_id and user_id = v_uid;
+end;
+$$;
+
+-- Ajoute la liste aux "listes partagées avec moi" (appelé à l'ouverture du lien).
+create or replace function public.join_list(p_share_secret text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_id uuid := public._list_id_by_share(p_share_secret);
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  if public._is_list_owner(v_id) then
+    raise exception 'own_list';
+  end if;
+  if (select count(*) from public.list_members where user_id = v_uid) >= 200 then
+    raise exception 'limit_reached';
+  end if;
+  insert into public.list_members (list_id, user_id) values (v_id, v_uid)
+  on conflict do nothing;
+end;
+$$;
+
+-- Retire la liste de "partagées avec moi" (n'efface pas les réservations).
+create or replace function public.leave_list(p_share_secret text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_id uuid := public._list_id_by_share(p_share_secret);
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  delete from public.list_members where list_id = v_id and user_id = v_uid;
 end;
 $$;
 
@@ -662,6 +836,7 @@ revoke all on function public._url(text, int)                       from public,
 revoke all on function public._client_key()                         from public, anon, authenticated;
 revoke all on function public._list_id_by_owner(text)               from public, anon, authenticated;
 revoke all on function public._list_id_by_share(text)               from public, anon, authenticated;
+revoke all on function public._is_list_owner(uuid)                  from public, anon, authenticated;
 
 -- RPC publiques
 revoke all on function public.ping()                                                      from public, anon, authenticated;
@@ -675,6 +850,10 @@ revoke all on function public.owner_reorder_items(text, uuid[])                 
 revoke all on function public.shared_get_list(text)                                       from public, anon, authenticated;
 revoke all on function public.shared_reserve(text, uuid, text, numeric)                   from public, anon, authenticated;
 revoke all on function public.shared_cancel_reservation(text, uuid, text)                 from public, anon, authenticated;
+revoke all on function public.my_lists()                                                  from public, anon, authenticated;
+revoke all on function public.claim_list(text)                                            from public, anon, authenticated;
+revoke all on function public.join_list(text)                                             from public, anon, authenticated;
+revoke all on function public.leave_list(text)                                            from public, anon, authenticated;
 
 grant execute on function public.ping()                                                      to anon, authenticated;
 grant execute on function public.create_list(text, text)                                     to anon, authenticated;
@@ -687,6 +866,12 @@ grant execute on function public.owner_reorder_items(text, uuid[])              
 grant execute on function public.shared_get_list(text)                                       to anon, authenticated;
 grant execute on function public.shared_reserve(text, uuid, text, numeric)                   to anon, authenticated;
 grant execute on function public.shared_cancel_reservation(text, uuid, text)                 to anon, authenticated;
+
+-- Fonctions de compte : utilisateurs connectés uniquement
+grant execute on function public.my_lists()                                                  to authenticated;
+grant execute on function public.claim_list(text)                                            to authenticated;
+grant execute on function public.join_list(text)                                             to authenticated;
+grant execute on function public.leave_list(text)                                            to authenticated;
 
 -- Aucune table n'est ajoutée à la publication supabase_realtime : le temps réel
 -- passe uniquement par Realtime Broadcast (messages sans données).

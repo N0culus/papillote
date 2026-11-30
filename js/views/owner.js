@@ -8,7 +8,8 @@ import {
   h, formatPrice, hostOf, copyText, downloadText, confirmDialog, toast, announce, debounce,
   ownerLink, shareLink,
 } from '../utils.js';
-import { shell, skeletonCards, errorState } from './ui.js';
+import { shell, skeletonCards, errorState, googleButton } from './ui.js';
+import { currentUser } from '../auth.js';
 
 export async function ownerView(root, { secret }, ctx) {
   setTheme('autre');
@@ -126,11 +127,14 @@ export async function ownerView(root, { secret }, ctx) {
           'div',
           { class: 'notice notice-info', role: 'status' },
           h('strong', null, '🎉 Ta liste est créée ! '),
-          'Première étape : enregistre ton lien propriétaire (carte « 🔑 » ci-dessous). C’est la seule façon de modifier ta liste plus tard.',
+          l.owned_by_me
+            ? 'Elle est enregistrée dans ton compte. Ajoute tes idées, puis envoie le lien de partage à tes proches.'
+            : 'Première étape : enregistre ton lien propriétaire (carte « 🔑 » ci-dessous), ou connecte-toi pour la garder dans ton compte.',
         )
       : [];
     sections.top.replaceChildren(
       ...[welcome].flat(),
+      ...[accountNotice()].flat(),
       titleBox,
       h(
         'p',
@@ -200,6 +204,45 @@ export async function ownerView(root, { secret }, ctx) {
         ),
       ),
     );
+  }
+
+  // Rattachement au compte (listes créées sans compte)
+  function accountNotice() {
+    const l = state.list;
+    if (l.owned_by_me) return [];
+    const user = currentUser();
+    if (!user && !l.claimed) {
+      return h(
+        'div',
+        { class: 'notice notice-info row wrap' },
+        h('span', null, '💡 Connecte-toi pour garder cette liste dans ton compte et la retrouver sans ce lien.'),
+        googleButton('Se connecter avec Google'),
+      );
+    }
+    if (user && !l.claimed) {
+      const btn = h('button', { class: 'btn btn-primary btn-small', type: 'button' }, 'Rattacher à mon compte');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await api.claimList(secret);
+          toast('Liste rattachée à ton compte 🎉', 'success');
+          await reload();
+        } catch (e) {
+          toast(e.message, 'error');
+          btn.disabled = false;
+        }
+      });
+      return h(
+        'div',
+        { class: 'notice notice-info row wrap' },
+        h('span', null, 'Cette liste n’est pas encore dans ton compte.'),
+        btn,
+      );
+    }
+    if (user && l.claimed) {
+      return h('p', { class: 'notice' }, 'ℹ️ Cette liste est rattachée à un autre compte Papillote. Tu peux quand même la modifier grâce à ce lien.');
+    }
+    return [];
   }
 
   // ----------------------------------------------------------- liste d'articles

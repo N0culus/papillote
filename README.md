@@ -9,7 +9,8 @@ Une liste de souhaits (Noël, anniversaire…) **gratuite, sans compte, sans spo
 - Les réservations apparaissent **en direct** chez tous ceux qui ont la page ouverte.
 - **Toi, tu ne vois jamais** ce qui est réservé, ni par qui.
 - Cagnottes (« cadeau à plusieurs ») avec barre de progression.
-- Pas de compte, pas de mot de passe : deux liens secrets par liste.
+- **Comptes facultatifs avec Google** : « Mes listes » et « Partagées avec moi » sur tous tes appareils, sans garder de liens.
+- Sans compte, tout marche aussi avec deux liens secrets par liste.
 
 **Stack 100 % gratuite** : HTML/CSS/JS vanilla (modules ES, aucun build) sur GitHub Pages + Supabase (Postgres, Realtime, 1 Edge Function).
 
@@ -26,6 +27,7 @@ Une liste de souhaits (Noël, anniversaire…) **gratuite, sans compte, sans spo
 7. [Pousser sur GitHub et activer Pages](#7-pousser-sur-github-et-activer-pages)
 8. [Secrets du keepalive](#8-secrets-du-keepalive)
 9. [Tester que tout est sûr](#9-tester-que-tout-est-sûr)
+10. [Activer les comptes (connexion Google)](#10-activer-les-comptes-connexion-google)
 10. [Comment fonctionne la sécurité](#comment-fonctionne-la-sécurité)
 11. [Choix faits pour toi](#choix-faits-pour-toi)
 12. [Dépannage](#dépannage)
@@ -158,6 +160,39 @@ Il lance **25 réservations simultanées** du même article et vérifie qu'**une
 
 *(Sans Node ni Supabase, tu peux tout rejouer dans Docker avec Postgres : voir l'en-tête de [tests/local-postgres-shim.sql](tests/local-postgres-shim.sql).)*
 
+## 10. Activer les comptes (connexion Google)
+
+Gratuit, sans nom de domaine et sans envoi de mail : c'est Google qui vérifie l'identité.
+
+**a) Mettre à jour la base** : SQL Editor → colle tout [supabase/schema.sql](supabase/schema.sql) → Run, puis [tests/security.sql](tests/security.sql) → Run (`TOUS LES TESTS SONT PASSÉS`). Les listes existantes sont conservées (voir « Migration » plus bas).
+
+**b) Créer l'identifiant Google** sur <https://console.cloud.google.com> :
+1. Crée un projet (ex. `papillote`).
+2. **APIs & Services → OAuth consent screen** (ou *Google Auth Platform*) : type **External**, nom `Papillote`, ton adresse en contact. Garde uniquement les accès de base (`email`, `profile`, `openid`) : aucune validation Google n'est alors nécessaire. Dans *Audience*, clique **Publish app** (passer « In production »), sinon seuls les comptes de test pourront se connecter.
+3. **Credentials → Create credentials → OAuth client ID** → *Web application* :
+   - *Authorized JavaScript origins* : `https://n0culus.github.io`
+   - *Authorized redirect URIs* : `https://guoeawadhvimpnkqeutj.supabase.co/auth/v1/callback`
+4. Copie le **Client ID** et le **Client secret**.
+
+**c) Dans Supabase** :
+1. **Authentication → Sign In / Providers → Google** : active, colle Client ID et Client secret, enregistre.
+2. **Authentication → URL Configuration** :
+   - *Site URL* : `https://n0culus.github.io/papillote/`
+   - *Redirect URLs* : ajoute `https://n0culus.github.io/papillote/` et `http://localhost:8080/` (tests en local).
+3. **Authentication → Sign In / Providers → Email** : désactive-le (on ne l'utilise pas ; ça réduit la surface d'attaque). Laisse *Anonymous sign-ins* désactivé.
+
+**d) Tester** : sur le site, « Se connecter » → choisis ton compte Google → tu reviens sur Papillote connecté. Tes listes de cet appareil apparaissent dans « Sur cet appareil, pas encore dans ton compte » : clique **Tout rattacher**.
+
+> L'écran Google affiche « continuer vers guoeawadhvimpnkqeutj.supabase.co » : c'est normal (un domaine personnalisé Supabase est payant).
+
+### Migration des listes existantes
+
+Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`lists.owner_id`, `reservations.user_id`) et une table `list_members`.
+- Une liste créée sans compte reste utilisable par ses liens. Une fois connecté, **Rattacher à mon compte** (sur l'accueil ou dans la page de la liste) la lie à ton compte ; il faut le lien propriétaire (le navigateur le connaît déjà) et la liste ne doit appartenir à aucun autre compte.
+- Les anciens liens de partage, réservations et jetons d'annulation continuent de fonctionner.
+- Un invité connecté qui ouvre un lien de partage voit la liste s'ajouter à « Partagées avec moi ».
+- Par prudence, fais une sauvegarde avant : *Database → Backups*, ou un export du *Table Editor*.
+
 ---
 
 ## Installer Papillote sur smartphone
@@ -175,7 +210,7 @@ Papillote est une **PWA** : elle s'installe depuis le navigateur, gratuitement, 
 
 ## Comment fonctionne la sécurité
 
-**Pas de comptes : deux secrets par liste.** À la création, la base génère (avec `gen_random_bytes`, 32 octets = 256 bits, encodés url-safe) :
+**Deux secrets par liste, et des comptes facultatifs.** À la création, la base génère (avec `gen_random_bytes`, 32 octets = 256 bits, encodés url-safe) :
 
 | Secret | Qui l'a | Ce qu'il permet |
 |---|---|---|
@@ -183,6 +218,13 @@ Papillote est une **PWA** : elle s'installe depuis le navigateur, gratuitement, 
 | `share_secret` (🎁 lien de partage) | tes proches | voir la liste, réserver, annuler *sa* réservation |
 
 Les liens utilisent la partie `#…` de l'URL : elle n'est **jamais envoyée au serveur** ni dans le `Referer`. En plus : `<meta name="referrer" content="no-referrer">`, `robots noindex`, et une Content-Security-Policy.
+
+**Comptes.** La connexion passe par Google (Supabase Auth, flux PKCE) : pas de mot de passe stocké chez nous, pas de mail à envoyer. Le compte sert à **ranger** les listes (`my_lists`) ; l'accès à une liste reste protégé par ses secrets. Ce que le compte ajoute :
+- le propriétaire connecté reçoit l'erreur `own_list` de la base s'il ouvre son lien de partage, s'il tente de réserver ou de rejoindre sa propre liste : **le garde-fou anti-spoil est vérifié côté serveur**, plus seulement par le navigateur ;
+- une réservation faite connecté est liée au compte et ne peut être annulée que par lui (ou par le jeton, pour les réservations sans compte) ;
+- `claim_list` exige le `owner_secret` et refuse une liste déjà rattachée à un autre compte ;
+- les fonctions de compte ne sont exécutables que par le rôle `authenticated`.
+La session est conservée dans le `localStorage` du navigateur (fonctionnement standard de supabase-js) : la protection contre le XSS (aucun `innerHTML`, CSP) la protège.
 
 **Aucun accès direct à la base.** La RLS est activée sur `lists`, `items`, `reservations` **sans aucune policy**, et les droits `SELECT/INSERT/…` sont révoqués à `anon` et `authenticated`. La clé `anon` publique ne permet donc de rien lire ni écrire directement.
 
@@ -204,7 +246,7 @@ Les liens utilisent la partie `#…` de l'URL : elle n'est **jamais envoyée au 
 
 ### Limites honnêtes (à connaître)
 
-- **Le « pas de spoil » est structurel pour l'interface, pas cryptographique.** Pour pouvoir envoyer le lien de partage, le propriétaire le connaît forcément : un propriétaire techniquement très motivé pourrait l'ouvrir dans un autre navigateur (ou appeler l'API à la main) et voir les réservations. Papillote protège contre l'accident et la curiosité, pas contre un propriétaire qui veut absolument tricher. Si quelqu'un d'autre que toi obtient ton lien de partage, il voit aussi les réservations : envoie-le seulement aux bonnes personnes.
+- **Le « pas de spoil » protège contre l'accident, pas contre la triche.** Connecté, la base refuse au propriétaire l'accès aux réservations. Mais il connaît forcément son lien de partage : en l'ouvrant déconnecté (ou dans une fenêtre privée), il pourrait voir les réservations. Papillote protège contre l'accident et la curiosité, pas contre un propriétaire qui veut absolument tricher. Si quelqu'un d'autre que toi obtient ton lien de partage, il voit aussi les réservations : envoie-le seulement aux bonnes personnes.
 - **Qui a le lien de partage peut réserver sous n'importe quel prénom** (pas de compte = pas de vérification d'identité). Chacun ne peut annuler que ses propres réservations.
 - **Anti-spam** : comme l'URL et la clé publique sont visibles, n'importe qui peut appeler la création de listes. La base limite donc : 40 créations/heure au total, 5/heure par visiteur (selon son IP hachée, si Supabase la fournit) et 1000 listes au maximum. Par liste : 100 articles, 100 réservations par article, 300 au total. Conséquence : un attaquant motivé peut t'empêcher de créer une liste pendant une heure, mais ne peut ni toucher aux listes existantes ni saturer le quota gratuit. Les valeurs (`c_per_client_hour`, `c_global_hour`, `c_global_total`) se changent dans `create_list` de [supabase/schema.sql](supabase/schema.sql) ; relance le script après modification.
 - **Perdre le lien propriétaire = perdre l'édition.** Pas de « mot de passe oublié » possible. Utilise « Copier » ou « Enregistrer en fichier » dans la page de ta liste.
@@ -220,12 +262,18 @@ Les liens utilisent la partie `#…` de l'URL : elle n'est **jamais envoyée au 
 - **Monnaie** : euro.
 - **Aperçu de lien** : il ne remplace jamais ce que tu as déjà tapé ; en cas d'échec, simple message discret.
 - **`config.js` commité** : valeurs publiques, nécessaires à GitHub Pages. Seuls `index.html`, `config.js`, `css/`, `js/` et `assets/` sont publiés (pas `supabase/` ni `tests/`).
-- **Un invité ne peut annuler que depuis le navigateur où il a réservé** (le jeton y est stocké).
+- **Annuler une réservation** : connecté, depuis n'importe quel appareil ; sans compte, uniquement depuis le navigateur où l'on a réservé (le jeton y est stocké).
+- **Comptes** : Google uniquement (gratuit, aucun mail à envoyer). Les invités sans compte gardent le lien de partage (256 bits, impossible à deviner). Les listes restent accessibles par lien même pour les comptes : c'est ce qui permet d'inviter sans gérer d'adresses mail.
 
 ## Dépannage
 
 | Symptôme | Piste |
 |---|---|
+| « Se connecter » renvoie une erreur `provider is not enabled` | Le fournisseur Google n'est pas activé dans Supabase (étape 10c). |
+| Après Google : `redirect_uri_mismatch` | L'URI de redirection dans Google Cloud doit être exactement `https://<ref>.supabase.co/auth/v1/callback`. |
+| Retour sur le site mais pas connecté / arrive sur une autre adresse | Ajoute l'adresse exacte du site (avec `/papillote/` à la fin) dans *Redirect URLs* (étape 10c). |
+| « Accès bloqué : cette appli n'a pas été validée » | Publie l'écran de consentement (« In production ») dans Google Cloud (étape 10b). |
+| `Could not find the function public.my_lists` | Le nouveau `schema.sql` n'a pas été exécuté (étape 10a). |
 | Écran « Papillote n'est pas encore configuré » | `config.js` absent ou non rempli : voir [étape 5](#5-remplir-configjs). |
 | `Could not find the function public.create_list` / erreur 404 sur `/rpc/` | `schema.sql` n'a pas été exécuté (ou a échoué). Relance-le entièrement. Si besoin : SQL Editor → `notify pgrst, 'reload schema';`. |
 | « Lien introuvable » sur un lien valide | Lien tronqué à la copie (il doit faire plus de 40 caractères après `#/o/` ou `#/s/`), ou liste supprimée. |

@@ -323,3 +323,21 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 @keyframes pop { from { transform: translateY(10px); opacity: 0; } }
 .dialog { border: 0; border-radius: var(--radius); padding: 1.5rem; max-width: min(92vw, 28rem); background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .dialog::backdrop { background: rgba(20, 12, 6, 0.55); }
+
+/* ---- Compte ---- */
+.header-right { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; justify-content: flex-end; }
+.account { display: flex; align-items: center; gap: 0.5rem; }
+.account-name { font-weight: 700; text-decoration: none; color: var(--text); max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-logo {
+  display: inline-grid; place-items: center; width: 1.3rem; height: 1.3rem; border-radius: 50%;
+  background: #fff; color: #4285f4; font-weight: 800; font-size: 0.85rem; font-family: Arial, sans-serif;
+}
+.login-card { text-align: center; }
+.login-card p { color: var(--muted); max-width: 34rem; margin-left: auto; margin-right: auto; }
+.account-bar { display: flex; align-items: center; justify-content: center; gap: 0.75rem; flex-wrap: wrap; text-align: center; }
+.account-bar .hint { margin: 0; }
+.notice.row { justify-content: space-between; }
+@media (max-width: 30rem) {
+  .site-header { flex-wrap: wrap; }
+  .account .btn-small { padding: 0.35rem 0.7rem; }
+}

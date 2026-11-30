@@ -7,6 +7,9 @@ const MESSAGES = {
   not_found: 'Lien introuvable, ou élément supprimé entre-temps.',
   invalid_input: 'Certaines informations ne sont pas valides. Vérifie les champs.',
   already_taken: 'Oups, quelqu’un vient de le prendre !',
+  own_list: 'C’est ta liste : la surprise serait gâchée !',
+  auth_required: 'Connecte-toi d’abord.',
+  already_claimed: 'Cette liste est déjà rattachée à un autre compte.',
   limit_reached: 'Limite atteinte (100 articles par liste, 100 réservations par article, 300 par liste).',
   rate_limited: 'Trop de listes créées en peu de temps. Réessaie dans une heure.',
   service_full: 'Papillote est complet pour le moment. Réessaie plus tard.',
@@ -53,7 +56,9 @@ export async function getClient() {
   const { url, key } = await getConfig();
   const { createClient } = await import(SUPABASE_JS_CDN);
   client = createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    // Session conservée dans ce navigateur ; PKCE : le retour de Google arrive en ?code=...
+    // (compatible avec le routage par hash).
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce', storageKey: 'papillote.auth' },
     realtime: { params: { eventsPerSecond: 5 } },
   });
   return client;
@@ -118,6 +123,14 @@ export const sharedReserve = (shareSecret, itemId, name, amount = null) =>
     p_amount: amount,
   });
 
+// ---- Comptes -------------------------------------------------------------------
+
+export const myLists = () => rpc('my_lists', {});
+export const claimList = (ownerSecret) => rpc('claim_list', { p_owner_secret: ownerSecret });
+export const joinList = (shareSecret) => rpc('join_list', { p_share_secret: shareSecret });
+export const leaveList = (shareSecret) => rpc('leave_list', { p_share_secret: shareSecret });
+
+/** cancelToken peut être null : la base accepte alors le compte qui a réservé. */
 export const sharedCancel = (shareSecret, reservationId, cancelToken) =>
   rpc('shared_cancel_reservation', {
     p_share_secret: shareSecret,

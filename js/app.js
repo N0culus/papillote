@@ -1,10 +1,11 @@
 // Point d'entrée : vérifie la configuration puis démarre le routeur.
 import { getClient, ConfigError } from './api.js';
-import { startRouter } from './router.js';
+import { initAuth } from './auth.js';
+import { startRouter, navigate } from './router.js';
 import { homeView, notFoundView } from './views/home.js';
 import { ownerView } from './views/owner.js';
 import { sharedView } from './views/shared.js';
-import { h } from './utils.js';
+import { h, toast } from './utils.js';
 import { shell } from './views/ui.js';
 
 const root = document.getElementById('app');
@@ -44,7 +45,15 @@ async function main() {
     else setupScreen('Impossible de charger les bibliothèques nécessaires (supabase-js). Vérifie ta connexion internet.');
     return;
   }
+  // Connexion/déconnexion : on réaffiche la page courante avec le nouvel utilisateur.
+  let authError = null;
+  try {
+    authError = await initAuth(() => navigate(location.hash || '#/'));
+  } catch {
+    authError = 'Impossible de vérifier ta connexion. Tu peux continuer sans compte.';
+  }
   startRouter(root, routes, notFoundView);
+  if (authError) toast(authError, 'error');
 }
 
 main();

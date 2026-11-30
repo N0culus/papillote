@@ -1,30 +1,52 @@
-// Page d'accueil : créer une liste, retrouver ses listes sur cet appareil.
+// Page d'accueil : créer une liste ; connecté, tableau de bord (mes listes / partagées avec moi).
 import * as api from '../api.js';
 import * as store from '../store.js';
 import { navigate } from '../router.js';
 import { setTheme, OCCASION_LABELS } from '../theme.js';
 import { h, copyText, confirmDialog, toast, ownerLink } from '../utils.js';
-import { shell, errorState } from './ui.js';
+import { shell, errorState, skeletonCards, googleButton } from './ui.js';
+import { currentUser, firstName } from '../auth.js';
 
-export async function homeView(root) {
+export async function homeView(root, _params, ctx) {
   setTheme('autre');
   document.title = 'Papillote — tes listes de souhaits, sans spoiler';
   const main = shell(root);
+  const user = currentUser();
 
   main.append(
     h(
       'section',
       { class: 'hero' },
-      h('img', { class: 'hero-logo', src: 'assets/logo.svg', alt: '', width: 120, height: 80 }),
-      h('h1', null, 'Papillote'),
+      user ? null : h('img', { class: 'hero-logo', src: 'assets/logo.svg', alt: '', width: 120, height: 80 }),
+      h('h1', null, user ? `Bonjour ${firstName(user) || ''} 👋` : 'Papillote'),
       h(
         'p',
         { class: 'lead' },
-        'Ta liste d’idées cadeaux, sans gâcher la surprise. Crée-la, envoie le lien à tes proches : ils réservent en direct, et toi tu ne vois jamais qui a pris quoi.',
+        user
+          ? 'Retrouve tes listes et celles de tes proches, sur tous tes appareils.'
+          : 'Ta liste d’idées cadeaux, sans gâcher la surprise. Crée-la, envoie le lien à tes proches : ils réservent en direct, et toi tu ne vois jamais qui a pris quoi.',
       ),
     ),
+  );
+
+  if (user) {
+    const accountBox = h('div', null, skeletonCards(2));
+    main.append(accountBox, createForm());
+    await renderAccount(accountBox, ctx);
+    return;
+  }
+
+  main.append(
+    h(
+      'section',
+      { class: 'card panel login-card' },
+      h('h2', null, 'Retrouve tes listes partout'),
+      h('p', null, 'Avec un compte, tes listes et celles qu’on t’a partagées sont rangées au même endroit, sur ton téléphone comme sur ton ordinateur. Plus besoin de garder les liens.'),
+      googleButton('Se connecter avec Google', 'btn btn-primary'),
+      h('p', { class: 'hint' }, 'Facultatif : tu peux aussi tout faire sans compte, avec les liens.'),
+    ),
     createForm(),
-    myLists(),
+    deviceLists(store.getLists()),
     openByLink(),
     h(
       'section',
@@ -38,6 +60,57 @@ export async function homeView(root) {
         h('li', null, 'Ils cliquent « Je le prends » ou participent à une cagnotte — tout le monde le voit en direct, sauf toi.'),
       ),
     ),
+  );
+}
+
+// ---- Tableau de bord (connecté) ------------------------------------------------
+
+async function renderAccount(box, ctx) {
+  let data;
+  try {
+    data = await api.myLists();
+  } catch (e) {
+    if (!ctx.alive()) return;
+    box.replaceChildren(errorState({ title: 'Impossible de charger tes listes', message: e.message, retry: () => navigate('#/') }));
+    return;
+  }
+  if (!ctx.alive()) return;
+
+  // Garde les listes du compte en mémoire locale : sert au garde-fou "c'est ta liste"
+  // même déconnecté sur cet appareil.
+  for (const l of data.owned) store.saveList(l);
+
+  const ownedSecrets = new Set(data.owned.map((l) => l.owner_secret));
+  const unclaimed = store.getLists().filter((l) => !ownedSecrets.has(l.owner_secret));
+
+  box.replaceChildren(
+    listSection('Mes listes', 'mine-title', data.owned, (l) => [
+      h('a', { class: 'btn btn-primary btn-small', href: `#/o/${l.owner_secret}` }, 'Modifier'),
+    ], 'Tu n’as pas encore de liste. Crée la première ci-dessous !'),
+    listSection('Partagées avec moi', 'shared-title', data.shared, (l) => [
+      h('a', { class: 'btn btn-primary btn-small', href: `#/s/${l.share_secret}` }, 'Voir la liste'),
+    ], 'Quand quelqu’un t’envoie un lien de partage, ouvre-le en étant connecté : la liste apparaîtra ici.'),
+    unclaimed.length ? deviceLists(unclaimed, { claim: true }) : null,
+  );
+}
+
+function listSection(title, id, lists, actions, emptyText) {
+  const section = h('section', { class: 'my-lists', 'aria-labelledby': id }, h('h2', { id }, `${title} (${lists.length})`));
+  if (!lists.length) {
+    section.append(h('p', { class: 'muted' }, emptyText));
+    return section;
+  }
+  section.append(h('div', { class: 'grid' }, lists.map((l) => listCard(l, actions(l)))));
+  return section;
+}
+
+function listCard(l, actions) {
+  const occ = OCCASION_LABELS[l.occasion] ?? OCCASION_LABELS.autre;
+  return h(
+    'article',
+    { class: 'card list-card' },
+    h('div', { class: 'list-card-title' }, h('span', { 'aria-hidden': 'true' }, occ.emoji), h('h3', null, l.title)),
+    h('div', { class: 'row wrap' }, actions),
   );
 }
 
@@ -98,10 +171,11 @@ function createForm() {
   return form;
 }
 
-function myLists() {
-  const lists = store.getLists();
-  const section = h('section', { class: 'my-lists', 'aria-labelledby': 'my-lists-title' });
-  section.append(h('h2', { id: 'my-lists-title' }, 'Mes listes sur cet appareil'));
+// Listes mémorisées dans ce navigateur (créées sans compte).
+// claim : connecté, on propose de les rattacher au compte.
+function deviceLists(lists, { claim = false } = {}) {
+  const section = h('section', { class: 'my-lists', 'aria-labelledby': 'device-title' });
+  section.append(h('h2', { id: 'device-title' }, claim ? 'Sur cet appareil, pas encore dans ton compte' : 'Mes listes sur cet appareil'));
 
   if (lists.length === 0) {
     section.append(
@@ -118,14 +192,47 @@ function myLists() {
   section.append(
     h(
       'p',
-      { class: 'notice notice-warn' },
-      '⚠️ Ces listes ne sont mémorisées que dans ce navigateur. Garde ton lien propriétaire de côté (bouton « Copier mon lien ») : sans lui, tu perds la possibilité de modifier ta liste.',
+      { class: claim ? 'notice notice-info' : 'notice notice-warn' },
+      claim
+        ? 'Ces listes ont été créées sans compte. Rattache-les pour les retrouver sur tous tes appareils (rien n’est perdu : articles, liens et réservations restent identiques).'
+        : '⚠️ Ces listes ne sont mémorisées que dans ce navigateur. Garde ton lien propriétaire de côté (bouton « Copier mon lien »), ou connecte-toi pour les rattacher à ton compte.',
     ),
   );
 
   const grid = h('div', { class: 'grid' });
+  const claimOne = async (l, btn) => {
+    btn.disabled = true;
+    try {
+      await api.claimList(l.owner_secret);
+      return true;
+    } catch (e) {
+      if (e.code === 'not_found') store.removeList(l.owner_secret); // liste supprimée entre-temps
+      toast(`« ${l.title} » : ${e.message}`, 'error');
+      btn.disabled = false;
+      return false;
+    }
+  };
+
+  if (claim && lists.length > 1) {
+    const all = h('button', { class: 'btn btn-primary', type: 'button' }, `Tout rattacher (${lists.length})`);
+    all.addEventListener('click', async () => {
+      let ok = 0;
+      for (const l of lists) if (await claimOne(l, all)) ok++;
+      toast(`${ok} liste(s) rattachée(s) à ton compte 🎉`, 'success');
+      navigate('#/');
+    });
+    section.append(all);
+  }
+
   for (const l of lists) {
     const occ = OCCASION_LABELS[l.occasion] ?? OCCASION_LABELS.autre;
+    const claimBtn = claim ? h('button', { class: 'btn btn-primary btn-small', type: 'button' }, 'Rattacher à mon compte') : null;
+    claimBtn?.addEventListener('click', async () => {
+      if (await claimOne(l, claimBtn)) {
+        toast('Liste rattachée à ton compte 🎉', 'success');
+        navigate('#/');
+      }
+    });
     const card = h(
       'article',
       { class: 'card list-card' },
@@ -133,18 +240,21 @@ function myLists() {
       h(
         'div',
         { class: 'row wrap' },
-        h('a', { class: 'btn btn-primary btn-small', href: `#/o/${l.owner_secret}` }, 'Modifier'),
-        h(
-          'button',
-          {
-            class: 'btn btn-ghost btn-small',
-            type: 'button',
-            onclick: async () => {
-              toast((await copyText(ownerLink(l.owner_secret))) ? 'Lien propriétaire copié 🔑' : 'Copie impossible, ouvre la liste et copie-le à la main.');
-            },
-          },
-          'Copier mon lien',
-        ),
+        claimBtn,
+        h('a', { class: `btn ${claim ? 'btn-ghost' : 'btn-primary'} btn-small`, href: `#/o/${l.owner_secret}` }, 'Modifier'),
+        claim
+          ? null
+          : h(
+              'button',
+              {
+                class: 'btn btn-ghost btn-small',
+                type: 'button',
+                onclick: async () => {
+                  toast((await copyText(ownerLink(l.owner_secret))) ? 'Lien propriétaire copié 🔑' : 'Copie impossible, ouvre la liste et copie-le à la main.');
+                },
+              },
+              'Copier mon lien',
+            ),
         h(
           'button',
           {
