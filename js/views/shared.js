@@ -325,7 +325,7 @@ export async function sharedView(root, { secret }, ctx) {
       next = await api.sharedGetList(secret);
     } catch (e) {
       if (e.code === 'not_found' && ctx.alive()) {
-        main.replaceChildren(errorState({ title: 'Cette liste n’existe plus', message: 'Elle a été supprimée par son propriétaire.' }));
+        main.replaceChildren(errorState({ title: 'Ce lien n’est plus valide', message: 'Le propriétaire a supprimé la liste ou créé un nouveau lien de partage. Si tu l’as dans ton compte, retrouve-la dans « Partagées avec moi ».' }));
       }
       return; // erreur réseau passagère : on garde l'affichage actuel
     }

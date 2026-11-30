@@ -3,13 +3,15 @@
 // (listes, réservations, temps réel) sont d'une autre origine et ne passent pas par ici.
 // Stratégie "réseau d'abord" : on a toujours la dernière version quand on est en ligne.
 
-const CACHE = 'papillote-shell-v2';
+const CACHE = 'papillote-shell-v3';
 const SHELL = [
   './',
   'index.html',
   'config.js',
   'css/style.css',
   'js/app.js',
+  'js/vendor/supabase/supabase.js',
+  'js/vendor/supabase/591.supabase.js',
   'js/api.js',
   'js/auth.js',
   'js/realtime.js',

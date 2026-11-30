@@ -10,8 +10,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow, noarchive">
 
-  <!-- CSP : scripts uniquement locaux + jsDelivr (supabase-js) ; connexions vers Supabase uniquement. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- CSP : aucun script tiers (supabase-js est hébergé dans le dépôt) ; connexions vers Supabase uniquement. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
 
   <meta name="theme-color" content="#1f4d3a">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -35,6 +35,7 @@
   <div id="toasts" aria-live="polite"></div>
   <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   <noscript><p class="noscript">Papillote a besoin de JavaScript pour fonctionner.</p></noscript>
+  <script src="js/vendor/supabase/supabase.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

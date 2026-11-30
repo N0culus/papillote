@@ -1,7 +1,6 @@
 // Couche d'accès à Supabase : uniquement des appels RPC + l'Edge Function.
 // IMPORTANT : on ne logue jamais les arguments (ils contiennent des secrets).
 
-const SUPABASE_JS_CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 
 const MESSAGES = {
   not_found: 'Lien introuvable, ou élément supprimé entre-temps.',
@@ -54,7 +53,9 @@ export async function getConfig() {
 export async function getClient() {
   if (client) return client;
   const { url, key } = await getConfig();
-  const { createClient } = await import(SUPABASE_JS_CDN);
+  // supabase-js est hébergé dans le dépôt (js/vendor/supabase), chargé par index.html
+  const createClient = globalThis.supabase?.createClient;
+  if (typeof createClient !== 'function') throw new Error('supabase-js indisponible');
   client = createClient(url, key, {
     // Session conservée dans ce navigateur ; PKCE : le retour de Google arrive en ?code=...
     // (compatible avec le routage par hash).
@@ -122,6 +123,17 @@ export const sharedReserve = (shareSecret, itemId, name, amount = null) =>
     p_name: name,
     p_amount: amount,
   });
+
+// ---- Partage géré par le propriétaire (aucune info de réservation) -------------
+
+export const ownerGetAccess = (ownerSecret) => rpc('owner_get_access', { p_owner_secret: ownerSecret });
+export const ownerInvite = (ownerSecret, email) => rpc('owner_invite', { p_owner_secret: ownerSecret, p_email: email });
+export const ownerCancelInvite = (ownerSecret, email) =>
+  rpc('owner_cancel_invite', { p_owner_secret: ownerSecret, p_email: email });
+export const ownerRemoveMember = (ownerSecret, userId) =>
+  rpc('owner_remove_member', { p_owner_secret: ownerSecret, p_user_id: userId });
+export const ownerRotateShareSecret = (ownerSecret) =>
+  rpc('owner_rotate_share_secret', { p_owner_secret: ownerSecret });
 
 // ---- Comptes -------------------------------------------------------------------
 

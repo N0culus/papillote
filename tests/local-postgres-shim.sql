@@ -17,7 +17,12 @@ alter default privileges in schema public grant execute on functions to anon, au
 
 -- Simulation minimale de Supabase Auth (schéma auth, table users, fonction auth.uid()).
 create schema if not exists auth;
-create table if not exists auth.users (id uuid primary key);
+create table if not exists auth.users (
+  id                 uuid primary key,
+  email              text,
+  email_confirmed_at timestamptz,
+  raw_user_meta_data jsonb default '{}'::jsonb
+);
 create or replace function auth.uid()
 returns uuid
 language sql

@@ -185,6 +185,13 @@ Gratuit, sans nom de domaine et sans envoi de mail : c'est Google qui vérifie l
 
 > L'écran Google affiche « continuer vers guoeawadhvimpnkqeutj.supabase.co » : c'est normal (un domaine personnalisé Supabase est payant).
 
+### Partager avec un compte, voir qui a la liste
+
+Dans la page de ta liste, section **👥 Partage** :
+- **Inviter par e-mail** : saisis l'adresse du compte Google de la personne. Papillote n'envoie pas de mail : préviens-la. Dès qu'elle se connecte avec ce compte, la liste apparaît dans « Partagées avec moi ». La réponse est la même que l'adresse ait un compte ou non (impossible de tester qui est inscrit).
+- **Personnes qui ont la liste dans leur compte** : leur nom Google (jamais leur adresse, jamais ce qu'elles ont réservé). Les invités qui n'utilisent que le lien, sans compte, n'y apparaissent pas.
+- **Retirer** quelqu'un enlève la liste de son espace ; **Générer un nouveau lien de partage** coupe réellement l'accès : l'ancien lien meurt, les comptes encore membres reçoivent le nouveau automatiquement, les réservations sont conservées.
+
 ### Migration des listes existantes
 
 Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`lists.owner_id`, `reservations.user_id`) et une table `list_members`.
@@ -251,7 +258,7 @@ La session est conservée dans le `localStorage` du navigateur (fonctionnement s
 - **Anti-spam** : comme l'URL et la clé publique sont visibles, n'importe qui peut appeler la création de listes. La base limite donc : 40 créations/heure au total, 5/heure par visiteur (selon son IP hachée, si Supabase la fournit) et 1000 listes au maximum. Par liste : 100 articles, 100 réservations par article, 300 au total. Conséquence : un attaquant motivé peut t'empêcher de créer une liste pendant une heure, mais ne peut ni toucher aux listes existantes ni saturer le quota gratuit. Les valeurs (`c_per_client_hour`, `c_global_hour`, `c_global_total`) se changent dans `create_list` de [supabase/schema.sql](supabase/schema.sql) ; relance le script après modification.
 - **Perdre le lien propriétaire = perdre l'édition.** Pas de « mot de passe oublié » possible. Utilise « Copier » ou « Enregistrer en fichier » dans la page de ta liste.
 - La limite de débit de l'Edge Function est en mémoire (par instance) : c'est un garde-fou simple, pas un pare-feu.
-- `supabase-js` est chargé depuis jsDelivr en version figée (`2.45.4`) ; ce chargement dynamique ne permet pas d'ajouter un hash SRI.
+- `supabase-js` (2.45.4) est **hébergé dans le dépôt** ([js/vendor/supabase](js/vendor/supabase/)), avec une intégrité vérifiée contre le registre npm : aucun script tiers ne s'exécute sur le site (CSP `script-src 'self'`).
 
 ## Choix faits pour toi
 

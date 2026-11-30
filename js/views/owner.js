@@ -42,10 +42,11 @@ export async function ownerView(root, { secret }, ctx) {
 
   const sections = {
     top: h('div'),
+    access: h('section', { class: 'card panel access', 'aria-labelledby': 'access-title' }),
     items: h('section', { 'aria-labelledby': 'items-title' }),
     form: h('div'),
   };
-  main.replaceChildren(sections.top, sections.items, sections.form, dangerZone());
+  main.replaceChildren(sections.top, sections.access, sections.items, sections.form, dangerZone());
 
   function applyTheme() {
     setTheme(state.list.occasion);
@@ -243,6 +244,155 @@ export async function ownerView(root, { secret }, ctx) {
       return h('p', { class: 'notice' }, 'ℹ️ Cette liste est rattachée à un autre compte Papillote. Tu peux quand même la modifier grâce à ce lien.');
     }
     return [];
+  }
+
+  // ------------------------------------------------------------------- partage
+  // Qui a la liste dans son compte + invitations par e-mail. Jamais les réservations.
+  async function renderAccess() {
+    const box = sections.access;
+    let access;
+    try {
+      access = await api.ownerGetAccess(secret);
+    } catch (e) {
+      if (!ctx.alive()) return;
+      box.replaceChildren(h('h2', { id: 'access-title' }, '👥 Partage'), h('p', { class: 'form-error' }, e.message));
+      return;
+    }
+    if (!ctx.alive()) return;
+
+    const email = h('input', { id: 'invite-email', type: 'email', maxlength: 254, autocomplete: 'off', placeholder: 'prenom.nom@gmail.com' });
+    const msg = h('p', { class: 'hint', role: 'status' });
+    const submit = h('button', { class: 'btn btn-primary btn-small', type: 'submit' }, 'Inviter');
+    const form = h(
+      'form',
+      {
+        class: 'row wrap invite-form',
+        novalidate: true,
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const value = email.value.trim();
+          if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(value)) {
+            msg.textContent = 'Saisis une adresse e-mail valide.';
+            return email.focus();
+          }
+          submit.disabled = true;
+          try {
+            await api.ownerInvite(secret, value);
+            toast('Invitation enregistrée ✉️', 'success');
+            await renderAccess();
+            document.getElementById('invite-msg')?.replaceChildren(
+              `C'est noté : dès que ${value.toLowerCase()} se connecte à Papillote avec ce compte Google, la liste apparaîtra dans son espace. Papillote n'envoie pas d'e-mail : préviens la personne (et envoie-lui l'adresse du site).`,
+            );
+          } catch (err) {
+            msg.textContent = err.message;
+            submit.disabled = false;
+          }
+        },
+      },
+      h('label', { class: 'sr-only', for: 'invite-email' }, 'Adresse e-mail du compte Google à inviter'),
+      email,
+      submit,
+    );
+
+    const members = access.members.length
+      ? h(
+          'ul',
+          { class: 'people' },
+          access.members.map((m) =>
+            h(
+              'li',
+              null,
+              h('span', null, `👤 ${m.name}`),
+              h('button', { class: 'link-btn', type: 'button', onclick: () => removeMember(m) }, 'Retirer'),
+            ),
+          ),
+        )
+      : h('p', { class: 'muted' }, 'Personne n’a encore cette liste dans son compte.');
+
+    const invites = access.invites.length
+      ? h(
+          'ul',
+          { class: 'people' },
+          access.invites.map((i) =>
+            h(
+              'li',
+              null,
+              h('span', null, `✉️ ${i.email} `, h('small', { class: 'muted' }, '(en attente de connexion)')),
+              h(
+                'button',
+                {
+                  class: 'link-btn',
+                  type: 'button',
+                  onclick: async () => {
+                    try {
+                      await api.ownerCancelInvite(secret, i.email);
+                      await renderAccess();
+                    } catch (err) {
+                      toast(err.message, 'error');
+                    }
+                  },
+                },
+                'Annuler',
+              ),
+            ),
+          ),
+        )
+      : null;
+
+    box.replaceChildren(
+      h('h2', { id: 'access-title' }, '👥 Partage'),
+      h('h3', null, 'Partager avec un compte'),
+      h('p', { class: 'hint' }, 'Saisis l’adresse Gmail (ou du compte Google) de la personne : la liste apparaîtra dans « Partagées avec moi » quand elle se connectera.'),
+      form,
+      msg,
+      h('p', { id: 'invite-msg', class: 'notice notice-info invite-msg', role: 'status' }),
+      h('h3', null, `Personnes qui ont la liste dans leur compte (${access.members.length})`),
+      members,
+      ...(invites ? [h('h3', null, `Invitations en attente (${access.invites.length})`), invites] : []),
+      h(
+        'p',
+        { class: 'hint' },
+        'Les invités qui utilisent seulement le lien de partage, sans compte, n’apparaissent pas ici. Retirer quelqu’un enlève la liste de son espace, mais pas le lien qu’il connaît : pour couper vraiment l’accès, génère un nouveau lien.',
+      ),
+      h('button', { class: 'btn btn-ghost btn-small btn-danger-text', type: 'button', onclick: rotateShare }, '🔄 Générer un nouveau lien de partage'),
+    );
+  }
+
+  async function removeMember(m) {
+    const ok = await confirmDialog({
+      title: `Retirer ${m.name} ?`,
+      message: 'La liste disparaîtra de son espace. S’il a gardé le lien de partage, il pourra encore l’ouvrir : génère un nouveau lien pour couper l’accès.',
+      confirmLabel: 'Retirer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.ownerRemoveMember(secret, m.user_id);
+      toast(`${m.name} a été retiré·e`);
+      await renderAccess();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function rotateShare() {
+    const ok = await confirmDialog({
+      title: 'Générer un nouveau lien de partage ?',
+      message:
+        'L’ancien lien cessera immédiatement de fonctionner. Les personnes qui ont la liste dans leur compte (et non retirées) la garderont automatiquement. Les autres devront recevoir le nouveau lien. Les réservations sont conservées.',
+      confirmLabel: 'Générer un nouveau lien',
+      danger: true,
+    });
+    if (!ok) return;
+    const oldSecret = state.list.share_secret;
+    try {
+      await api.ownerRotateShareSecret(secret);
+      realtime.notify(oldSecret); // les pages ouvertes avec l'ancien lien se mettent à jour
+      toast('Nouveau lien de partage créé 🔄', 'success');
+      await reload();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   // ----------------------------------------------------------- liste d'articles
@@ -540,4 +690,5 @@ export async function ownerView(root, { secret }, ctx) {
   applyTheme();
   renderTop();
   renderItems();
+  renderAccess();
 }

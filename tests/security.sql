@@ -9,10 +9,10 @@
 begin;
 
 -- Comptes de test (supprimés par le ROLLBACK final)
-insert into auth.users (id) values
-  ('11111111-1111-4111-8111-111111111111'),
-  ('22222222-2222-4222-8222-222222222222'),
-  ('33333333-3333-4333-8333-333333333333');
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data) values
+  ('11111111-1111-4111-8111-111111111111', 'proprio@test.invalid', now(), '{"full_name":"Proprio Test"}'),
+  ('22222222-2222-4222-8222-222222222222', 'lea@test.invalid',     now(), '{"full_name":"Léa Test"}'),
+  ('33333333-3333-4333-8333-333333333333', 'paul@test.invalid',    now(), '{"full_name":"Paul Test"}');
 
 set local role anon;
 
@@ -40,6 +40,8 @@ declare
   old_res jsonb;
   acc_res jsonb;
   mine jsonb;
+  access jsonb;
+  new_sh text;
 begin
   -- 1. Aucun accès direct aux tables ------------------------------------------
   begin
@@ -292,7 +294,76 @@ begin
   perform public.shared_cancel_reservation(sh2, (old_res->>'reservation_id')::uuid, old_res->>'cancel_token');
   perform public.owner_delete_list(ow2);
 
-  -- 13. Limites de création de listes -----------------------------------------
+  -- 13. Partage géré par le propriétaire --------------------------------------
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  perform set_config('role', 'authenticated', true);
+  l := public.create_list('Liste partagée', 'noel');
+  ow2 := l->>'owner_secret';
+  sh2 := l->>'share_secret';
+  it_a := (public.owner_upsert_item(ow2, 'Montre')->>'id')::uuid;
+
+  -- invitation : même réponse pour une adresse inscrite ou non (pas d'énumération)
+  perform public.owner_invite(ow2, 'Lea@Test.invalid');
+  perform public.owner_invite(ow2, 'inconnu@test.invalid');
+  begin
+    perform public.owner_invite(ow2, 'pas-une-adresse');
+    raise exception 'ECHEC: adresse invalide acceptée';
+  exception when others then
+    if sqlerrm <> 'invalid_input' then raise; end if;
+  end;
+  access := public.owner_get_access(ow2);
+  if jsonb_array_length(access->'invites') <> 2 then raise exception 'ECHEC: invitations non enregistrées'; end if;
+
+  -- Léa se connecte : l'invitation devient une liste partagée
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest, 'role', 'authenticated')::text, true);
+  if not exists (select 1 from jsonb_array_elements(public.my_lists()->'shared') x where x->>'share_secret' = sh2) then
+    raise exception 'ECHEC: l''invitation n''a pas été convertie';
+  end if;
+  acc_res := public.shared_reserve(sh2, it_a, 'Léa');
+
+  -- Le propriétaire voit QUI a la liste, sans e-mail des membres ni réservation
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  access := public.owner_get_access(ow2);
+  if access::text !~ 'Léa Test' then raise exception 'ECHEC: membre absent de la liste d''accès'; end if;
+  if access::text ~* 'lea@test' then raise exception 'ECHEC: l''e-mail d''un membre est exposé'; end if;
+  if access::text ~* 'reserv|amount|taker|Montre' then raise exception 'ECHEC: info de réservation dans la liste d''accès'; end if;
+  if jsonb_array_length(access->'invites') <> 1 then raise exception 'ECHEC: invitation convertie toujours en attente'; end if;
+  perform public.owner_cancel_invite(ow2, 'inconnu@test.invalid');
+
+  -- Paul a reçu le lien (membre), puis le propriétaire le retire et renouvelle le lien
+  perform set_config('request.jwt.claims', json_build_object('sub', u_other, 'role', 'authenticated')::text, true);
+  perform public.join_list(sh2);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner, 'role', 'authenticated')::text, true);
+  perform public.owner_remove_member(ow2, u_other);
+  new_sh := public.owner_rotate_share_secret(ow2);
+  if new_sh = sh2 or length(new_sh) < 32 then raise exception 'ECHEC: nouveau lien invalide'; end if;
+
+  perform set_config('request.jwt.claims', json_build_object('sub', u_other, 'role', 'authenticated')::text, true);
+  begin
+    perform public.shared_get_list(sh2);
+    raise exception 'ECHEC: l''ancien lien fonctionne encore';
+  exception when others then
+    if sqlerrm <> 'not_found' then raise; end if;
+  end;
+  if public.my_lists()::text ~ new_sh then raise exception 'ECHEC: un membre retiré reçoit le nouveau lien'; end if;
+
+  -- Léa (toujours membre) reçoit le nouveau lien ; sa réservation est conservée
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest, 'role', 'authenticated')::text, true);
+  if public.my_lists()::text !~ new_sh then raise exception 'ECHEC: le membre ne reçoit pas le nouveau lien'; end if;
+  if public.shared_get_list(new_sh)::text !~ 'Léa' then raise exception 'ECHEC: réservation perdue au renouvellement'; end if;
+
+  -- Seul le owner_secret donne accès à ces fonctions
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('role', 'anon', true);
+  begin
+    perform public.owner_get_access(new_sh);
+    raise exception 'ECHEC: le lien de partage ouvre la gestion du partage';
+  exception when others then
+    if sqlerrm <> 'not_found' then raise; end if;
+  end;
+  perform public.owner_delete_list(ow2);
+
+  -- 14. Limites de création de listes -----------------------------------------
   -- Par visiteur (IP simulée via l'en-tête que Supabase fournit) : 5 par heure.
   perform set_config('request.headers', '{"cf-connecting-ip":"203.0.113.7"}', true);
   for n in 1..5 loop

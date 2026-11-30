@@ -196,6 +196,16 @@ create table if not exists public.list_members (
 );
 create index if not exists list_members_user_idx on public.list_members (user_id);
 
+-- Invitations par adresse e-mail (sans envoi de mail). Converties en list_members
+-- quand un compte avec cette adresse (vérifiée par Google) ouvre son tableau de bord.
+create table if not exists public.list_invites (
+  list_id    uuid not null references public.lists (id) on delete cascade,
+  email      text not null check (char_length(email) between 3 and 254 and email = lower(email)),
+  created_at timestamptz not null default now(),
+  primary key (list_id, email)
+);
+create index if not exists list_invites_email_idx on public.list_invites (email);
+
 -- -----------------------------------------------------------------------------
 -- 3. Row Level Security : activée, sans AUCUNE policy + droits révoqués
 -- -----------------------------------------------------------------------------
@@ -205,12 +215,14 @@ alter table public.items        enable row level security;
 alter table public.reservations enable row level security;
 alter table public.rate_events  enable row level security;
 alter table public.list_members enable row level security;
+alter table public.list_invites enable row level security;
 
 revoke all on table public.lists        from public, anon, authenticated;
 revoke all on table public.items        from public, anon, authenticated;
 revoke all on table public.reservations from public, anon, authenticated;
 revoke all on table public.rate_events  from public, anon, authenticated;
 revoke all on table public.list_members from public, anon, authenticated;
+revoke all on table public.list_invites from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 4. Résolution des secrets (internes)
@@ -726,10 +738,27 @@ set search_path = ''
 as $$
 declare
   v_uid uuid := auth.uid();
+  v_email text;
 begin
   if v_uid is null then
     raise exception 'auth_required';
   end if;
+
+  -- Invitations en attente pour l'adresse (vérifiée) de ce compte -> listes partagées
+  select lower(u.email) into v_email
+    from auth.users u
+   where u.id = v_uid and u.email is not null and u.email_confirmed_at is not null;
+  if v_email is not null then
+    insert into public.list_members (list_id, user_id)
+    select i.list_id, v_uid
+      from public.list_invites i
+      join public.lists l on l.id = i.list_id
+     where i.email = v_email
+       and l.owner_id is distinct from v_uid
+    on conflict do nothing;
+    delete from public.list_invites where email = v_email;
+  end if;
+
   return jsonb_build_object(
     'owned', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -823,6 +852,113 @@ begin
 end;
 $$;
 
+-- ---- Partage géré par le propriétaire (authentifié par owner_secret) ----------
+-- Rien ici ne touche aux réservations : le propriétaire voit QUI a la liste dans
+-- son compte, jamais ce qui est réservé.
+
+create or replace function public.owner_get_access(p_owner_secret text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_owner(p_owner_secret);
+begin
+  return jsonb_build_object(
+    -- comptes qui ont la liste : nom affiché seulement (pas l'adresse e-mail)
+    'members', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'user_id', m.user_id,
+        'name', left(coalesce(
+          nullif(btrim(u.raw_user_meta_data ->> 'full_name'), ''),
+          nullif(btrim(u.raw_user_meta_data ->> 'name'), ''),
+          'Compte Papillote'), 80),
+        'joined_at', m.created_at
+      ) order by m.created_at)
+      from public.list_members m
+      join auth.users u on u.id = m.user_id
+      where m.list_id = v_id
+    ), '[]'::jsonb),
+    -- invitations en attente : l'adresse saisie par le propriétaire lui-même
+    'invites', coalesce((
+      select jsonb_agg(jsonb_build_object('email', i.email, 'created_at', i.created_at) order by i.created_at)
+      from public.list_invites i where i.list_id = v_id
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- Invite une adresse e-mail. Même réponse que le compte existe ou non (pas
+-- d'énumération des inscrits) : l'invitation est convertie à sa connexion.
+create or replace function public.owner_invite(p_owner_secret text, p_email text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_owner(p_owner_secret);
+  v_email text := lower(public._txt(p_email, 254, true));
+begin
+  if v_email !~ '^[^@\s<>"'']+@[^@\s<>"'']+\.[a-z]{2,}$' then
+    raise exception 'invalid_input';
+  end if;
+  if (select count(*) from public.list_invites where list_id = v_id) >= 50 then
+    raise exception 'limit_reached';
+  end if;
+  insert into public.list_invites (list_id, email) values (v_id, v_email)
+  on conflict do nothing;
+end;
+$$;
+
+create or replace function public.owner_cancel_invite(p_owner_secret text, p_email text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_owner(p_owner_secret);
+begin
+  delete from public.list_invites where list_id = v_id and email = lower(coalesce(p_email, ''));
+end;
+$$;
+
+-- Retire un compte de la liste (elle disparaît de son espace). Pour couper aussi
+-- l'accès par le lien qu'il connaît, utiliser owner_rotate_share_secret.
+create or replace function public.owner_remove_member(p_owner_secret text, p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_owner(p_owner_secret);
+begin
+  delete from public.list_members where list_id = v_id and user_id = p_user_id;
+end;
+$$;
+
+-- Nouveau lien de partage : l'ancien cesse immédiatement de fonctionner. Les
+-- comptes encore membres reçoivent le nouveau via my_lists ; réservations conservées.
+create or replace function public.owner_rotate_share_secret(p_owner_secret text)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_owner(p_owner_secret);
+  v_new text;
+begin
+  update public.lists set share_secret = public._gen_secret()
+   where id = v_id
+  returning share_secret into v_new;
+  return v_new;
+end;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Droits d'exécution
 --    Supabase accorde EXECUTE à anon/authenticated par défaut sur les nouvelles
@@ -854,6 +990,11 @@ revoke all on function public.my_lists()                                        
 revoke all on function public.claim_list(text)                                            from public, anon, authenticated;
 revoke all on function public.join_list(text)                                             from public, anon, authenticated;
 revoke all on function public.leave_list(text)                                            from public, anon, authenticated;
+revoke all on function public.owner_get_access(text)                                                     from public, anon, authenticated;
+revoke all on function public.owner_invite(text, text)                                                   from public, anon, authenticated;
+revoke all on function public.owner_cancel_invite(text, text)                                            from public, anon, authenticated;
+revoke all on function public.owner_remove_member(text, uuid)                                            from public, anon, authenticated;
+revoke all on function public.owner_rotate_share_secret(text)                                            from public, anon, authenticated;
 
 grant execute on function public.ping()                                                      to anon, authenticated;
 grant execute on function public.create_list(text, text)                                     to anon, authenticated;
@@ -872,6 +1013,13 @@ grant execute on function public.my_lists()                                     
 grant execute on function public.claim_list(text)                                            to authenticated;
 grant execute on function public.join_list(text)                                             to authenticated;
 grant execute on function public.leave_list(text)                                            to authenticated;
+
+-- Partage (propriétaire, vérifié par owner_secret ; fonctionne aussi sans compte)
+grant execute on function public.owner_get_access(text)                                                     to anon, authenticated;
+grant execute on function public.owner_invite(text, text)                                                   to anon, authenticated;
+grant execute on function public.owner_cancel_invite(text, text)                                            to anon, authenticated;
+grant execute on function public.owner_remove_member(text, uuid)                                            to anon, authenticated;
+grant execute on function public.owner_rotate_share_secret(text)                                            to anon, authenticated;
 
 -- Aucune table n'est ajoutée à la publication supabase_realtime : le temps réel
 -- passe uniquement par Realtime Broadcast (messages sans données).
