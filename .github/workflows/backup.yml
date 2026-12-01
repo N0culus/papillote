@@ -1,0 +1,63 @@
+name: Sauvegarde chiffrée
+
+# Chaque dimanche : exporte les données (schéma public + comptes) de la base de production,
+# les CHIFFRE avec ta clé publique age, et les garde 30 jours comme artefact du workflow.
+# Le dépôt étant public, rien n'est jamais stocké en clair : seule ta clé privée
+# (gardée chez toi, jamais sur GitHub) permet de lire une sauvegarde.
+#
+# Secrets à créer (voir README, section "Entretien") :
+#   SUPABASE_DB_URL       chaîne de connexion "Session pooler" (contient le mot de passe de la base)
+#   BACKUP_AGE_RECIPIENT  ta clé PUBLIQUE age (commence par age1...)
+# Tant qu'ils sont absents, le workflow s'arrête proprement sans rien faire.
+
+on:
+  schedule:
+    - cron: '41 4 * * 0'   # dimanche 04:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sauvegarde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+    steps:
+      - name: Configuration présente ?
+        id: cfg
+        run: |
+          if [ -z "$DB_URL" ] || [ -z "$RECIPIENT" ]; then
+            echo "::notice::Sauvegarde non configurée (secrets absents) : rien à faire."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            case "$RECIPIENT" in age1*) ;; *) echo "::error::BACKUP_AGE_RECIPIENT doit commencer par age1"; exit 1;; esac
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Exporter et chiffrer
+        if: steps.cfg.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq age >/dev/null
+          umask 077
+          stamp=$(date -u +%Y-%m-%d)
+          # pg_dump 17 (compatible avec les versions de Postgres de Supabase)
+          docker run --rm -e DB_URL postgres:17 sh -c '
+            pg_dump "$DB_URL" --data-only --no-owner --schema=public &&
+            pg_dump "$DB_URL" --data-only --no-owner --table=auth.users --table=auth.identities
+          ' | gzip -9 | age -r "$RECIPIENT" -o "papillote-$stamp.sql.gz.age"
+          size=$(stat -c %s "papillote-$stamp.sql.gz.age")
+          echo "Sauvegarde chiffrée : $size octets"
+          [ "$size" -gt 200 ] || { echo "::error::Sauvegarde anormalement petite"; exit 1; }
+          echo "FILE=papillote-$stamp.sql.gz.age" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.cfg.outputs.ok == 'true'
+        with:
+          name: sauvegarde-${{ github.run_id }}
+          path: ${{ env.FILE }}
+          retention-days: 30
+          if-no-files-found: error

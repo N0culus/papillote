@@ -1,0 +1,63 @@
+name: Entretien mensuel
+
+# Le 1er de chaque mois : ouvre une "issue" (=> e-mail de GitHub) avec la checklist
+# d'entretien et l'état de la bibliothèque supabase-js hébergée dans le dépôt.
+
+on:
+  schedule:
+    - cron: '0 8 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  checklist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ouvrir l'issue du mois
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mois=$(date -u +%Y-%m)
+          titre="🧰 Entretien mensuel $mois"
+          if gh issue list --state all --search "in:title \"$titre\"" --json title -q '.[].title' | grep -qF "$titre"; then
+            echo "Issue déjà créée pour $mois"; exit 0
+          fi
+
+          locale=$(grep -oE 'supabase-js [0-9]+\.[0-9]+\.[0-9]+' js/vendor/supabase/README.md | head -1 | cut -d' ' -f2)
+          derniere=$(curl -fsS https://registry.npmjs.org/@supabase/supabase-js/latest | python3 -c 'import sys,json;print(json.load(sys.stdin)["version"])' || echo "?")
+          if [ "$locale" = "$derniere" ]; then
+            lib="✅ supabase-js $locale est à jour."
+          else
+            lib="⬆️ supabase-js : $locale hébergée, **$derniere** disponible. Vérifier les notes de version (surtout la sécurité) et mettre à jour si utile (procédure dans js/vendor/supabase/README.md)."
+          fi
+
+          site="https://$(echo "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z').github.io/${GITHUB_REPOSITORY#*/}/"
+          cat > /tmp/body.md <<EOF
+          Checklist automatique du mois. Coche au fur et à mesure, puis ferme l'issue.
+
+          **Automatique — juste vérifier que c'est vert**
+          - [ ] Onglet Actions : *Surveillance quotidienne*, *Tests* et *Sauvegarde chiffrée* sont verts
+          - [ ] Une sauvegarde de moins de 7 jours existe (Actions → Sauvegarde chiffrée → Artifacts)
+
+          **À faire (5 minutes)**
+          - [ ] Se connecter une fois sur $site avec Google (un client OAuth Google inutilisé trop longtemps peut être désactivé par Google)
+          - [ ] Supabase → **Advisors → Security Advisor** et **Performance Advisor** : aucune alerte
+          - [ ] Supabase → **Usage** : base < 400 Mo, utilisateurs actifs et bande passante loin des limites gratuites
+          - [ ] GitHub → **Security** : aucune alerte ouverte (Dependabot, secret scanning, code scanning)
+          - [ ] Fusionner les Pull Requests de Dependabot si les *Tests* sont verts
+
+          **Bibliothèque**
+          - $lib
+
+          **Une fois par an (avant Noël)**
+          - [ ] Tester une restauration de sauvegarde (README → Entretien → Restaurer)
+          - [ ] Parcours complet : créer une liste, l'ouvrir avec un 2ᵉ compte, réserver, annuler
+          - [ ] Changer le mot de passe de la base Supabase et mettre à jour le secret SUPABASE_DB_URL
+          EOF
+          gh issue create --title "$titre" --body-file /tmp/body.md

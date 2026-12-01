@@ -28,6 +28,7 @@ Une liste de souhaits (Noël, anniversaire…) **gratuite, sans compte, sans spo
 8. [Secrets du keepalive](#8-secrets-du-keepalive)
 9. [Tester que tout est sûr](#9-tester-que-tout-est-sûr)
 10. [Activer les comptes (connexion Google)](#10-activer-les-comptes-connexion-google)
+11. [Entretien et pérennité](#entretien-et-pérennité)
 10. [Comment fonctionne la sécurité](#comment-fonctionne-la-sécurité)
 11. [Choix faits pour toi](#choix-faits-pour-toi)
 12. [Dépannage](#dépannage)
@@ -199,6 +200,71 @@ Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`l
 - Les anciens liens de partage, réservations et jetons d'annulation continuent de fonctionner.
 - Un invité connecté qui ouvre un lien de partage voit la liste s'ajouter à « Partagées avec moi ».
 - Par prudence, fais une sauvegarde avant : *Database → Backups*, ou un export du *Table Editor*.
+
+## Entretien et pérennité
+
+### Ce qui tourne tout seul
+
+| Quand | Workflow / mécanisme | Ce qu'il fait |
+|---|---|---|
+| À chaque push | **Tests** | Installe le schéma dans un Postgres jetable (2 fois : idempotence), lance `tests/security.sql`, vérifie la syntaxe JS, l'absence d'`innerHTML`/`eval`, et l'Edge Function. |
+| Chaque jour | **Surveillance quotidienne** | Garde Supabase éveillé ; vérifie que le site répond et que les fichiers en ligne sont identiques au dépôt ; revérifie en production que les tables sont fermées, les fonctions internes interdites et que seule la connexion Google est active ; réactive les tâches planifiées (GitHub les coupe après 60 jours sans commit). |
+| Chaque dimanche | **Sauvegarde chiffrée** | Exporte les données, les chiffre avec ta clé publique `age`, les garde 30 jours (Actions → Artifacts). |
+| Le 1er du mois | **Entretien mensuel** | Ouvre une issue (= un e-mail) avec la checklist ci-dessous et signale une nouvelle version de supabase-js. |
+| Le 1er du mois | **pg_cron** (dans Supabase) | `_purge_inactive()` : supprime les listes non ouvertes depuis 24 mois, les invitations de plus de 12 mois, le journal anti-spam. |
+| Chaque mois | **Dependabot** | Propose une PR quand une action GitHub a une mise à jour ; les Tests tournent dessus. |
+
+Tout échec déclenche un e-mail de GitHub.
+
+### À configurer une fois
+
+1. **Base** : exécute le dernier [supabase/schema.sql](supabase/schema.sql) puis [tests/security.sql](tests/security.sql). Vérifie la purge planifiée dans le SQL Editor : `select jobname, schedule from cron.job;` doit afficher `papillote-purge`. Si ce n'est pas le cas, active l'extension **pg_cron** (Database → Extensions) et relance le schéma.
+2. **Sauvegardes** (sur ton PC) :
+   ```bash
+   sudo apt install age
+   age-keygen -o ~/papillote-sauvegarde.key     # affiche "Public key: age1..."
+   ```
+   - Range `~/papillote-sauvegarde.key` en lieu sûr (gestionnaire de mots de passe + clé USB) : **sans elle, les sauvegardes sont illisibles**, et elle ne doit jamais aller sur GitHub.
+   - Secret GitHub `BACKUP_AGE_RECIPIENT` = la clé publique `age1...`.
+   - Secret GitHub `SUPABASE_DB_URL` = Supabase → **Connect** → **Session pooler** → l'URI, en remplaçant `[YOUR-PASSWORD]` par le mot de passe de la base (oublié ? *Project Settings → Database → Reset database password*). Le pooler est nécessaire : les serveurs GitHub n'ont pas d'IPv6.
+   - Actions → **Sauvegarde chiffrée** → *Run workflow* : doit finir en vert avec un artefact.
+   - Ce secret donne un accès complet à la base : il n'est utilisé que par ce workflow, jamais sur les Pull Requests.
+3. **GitHub → Settings → Advanced Security** (ou *Code security*) : active *Dependabot alerts*, *Dependabot security updates*, *Secret scanning* + *Push protection*, *Private vulnerability reporting*, et *CodeQL analysis → Default setup*.
+4. **Double authentification (2FA)** sur GitHub, Google et Supabase, avec les codes de secours rangés : celui qui prend ton compte GitHub prend ton site.
+5. **Notifications** : GitHub → Settings → Notifications → *Actions* : « Only notify for failed workflows », par e-mail.
+
+### De temps en temps
+
+| Fréquence | À faire |
+|---|---|
+| Chaque mois (l'issue te le rappelle) | Vérifier que tout est vert ; se connecter une fois au site avec Google (Google peut désactiver un client OAuth inutilisé longtemps) ; Supabase **Advisors** et **Usage** ; GitHub **Security** ; fusionner les PR Dependabot si les Tests sont verts. |
+| Quand une nouvelle supabase-js sort | Lire les notes de version ; mettre à jour si correctif de sécurité (procédure : [js/vendor/supabase/README.md](js/vendor/supabase/README.md)). |
+| Une fois par an, avant Noël | Tester une restauration ; parcours complet avec un 2ᵉ compte ; changer le mot de passe de la base (et le secret `SUPABASE_DB_URL`). |
+
+### Restaurer une sauvegarde
+
+```bash
+# 1. Télécharger l'artefact (Actions → Sauvegarde chiffrée → Artifacts), puis :
+unzip sauvegarde-*.zip
+age -d -i ~/papillote-sauvegarde.key papillote-AAAA-MM-JJ.sql.gz.age | gunzip > restauration.sql
+# 2. Dans le projet Supabase cible : exécuter supabase/schema.sql, puis
+psql "URI_SESSION_POOLER" -c "set session_replication_role = replica" -f restauration.sql
+```
+Pour un simple test, sans toucher à la production : `docker run --rm -d --name pg -e POSTGRES_PASSWORD=pw -p 54329:5432 postgres:17`, puis appliquer `tests/local-postgres-shim.sql`, `supabase/schema.sql` et `restauration.sql` sur `postgresql://postgres:pw@localhost:54329/postgres`.
+
+> Limite : la restauration des **comptes** dans un *nouveau* projet Supabase est « au mieux » (les identités Google sont sauvegardées, mais le comportement à la reconnexion n'est pas garanti). Les listes, elles, restent toujours récupérables par leur lien propriétaire, puis « Rattacher à mon compte ».
+
+### Ce qui pourrait faire disparaître le projet, et la parade
+
+| Risque | Parade |
+|---|---|
+| Supabase met le projet en pause (7 jours sans activité), puis peut le supprimer | Surveillance quotidienne + e-mail en cas d'échec |
+| GitHub coupe les tâches planifiées après 60 jours sans commit | Réactivation automatique chaque jour |
+| Client OAuth Google inactif désactivé | Connexion mensuelle (checklist) |
+| Quotas gratuits atteints (500 Mo, 1000 listes...) | Purge des listes inactives, limites anti-spam, suivi *Usage* |
+| Les offres gratuites changent | Lire les e-mails de Supabase/GitHub ; les sauvegardes permettent de migrer |
+| Perte ou piratage d'un compte (GitHub, Google, Supabase) | 2FA + codes de secours |
+| Action GitHub obsolète (fin de Node 20...) | Dependabot |
 
 ---
 

@@ -1,0 +1,14 @@
+# Propose chaque mois une Pull Request quand une action GitHub utilisée par les workflows
+# a une nouvelle version (correctifs de sécurité, fin de Node 20...). Les Tests tournent
+# automatiquement sur la PR : si c'est vert, il suffit de la fusionner.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: 'CI'

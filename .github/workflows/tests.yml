@@ -1,0 +1,59 @@
+name: Tests
+
+# À chaque push : installe le schéma dans un Postgres jetable (deux fois, pour vérifier
+# qu'il est idempotent), lance les tests de sécurité, et vérifie la syntaxe du JavaScript
+# et de l'Edge Function. Ne touche jamais à la base de production.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: pw
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DB: postgresql://postgres:pw@localhost:5432/postgres
+      # psql 17 via Docker : indépendant des outils installés sur le runner
+      PSQL: docker run --rm -i --network host -v ${{ github.workspace }}:/w -w /w postgres:17 psql
+    steps:
+      - uses: actions/checkout@v4
+      - name: Schéma (installation)
+        run: $PSQL "$DB" -v ON_ERROR_STOP=1 -q -f tests/local-postgres-shim.sql -f supabase/schema.sql
+      - name: Schéma (réinstallation = idempotence)
+        run: $PSQL "$DB" -v ON_ERROR_STOP=1 -q -f supabase/schema.sql
+      - name: Tests de sécurité
+        run: |
+          $PSQL "$DB" -v ON_ERROR_STOP=1 -f tests/security.sql 2>&1 | tee /tmp/out
+          grep -q "TOUS LES TESTS SONT PASSÉS" /tmp/out
+
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntaxe JavaScript
+        run: |
+          docker run --rm -v "$PWD":/app:ro -w /app node:22-slim sh -c '
+            for f in js/*.js js/views/*.js sw.js config.example.js; do
+              node --experimental-default-type=module --check "$f" || exit 1
+            done; node --check tests/security.test.mjs'
+      - name: Aucun innerHTML / eval dans le code de l'appli
+        run: |
+          if grep -rnE "\.(inner|outer)HTML\s*\+?=|insertAdjacentHTML\(|document\.write\(|\beval\(|new Function\(" js --include=*.js --exclude-dir=vendor; then
+            echo "::error::API dangereuse (XSS) détectée"; exit 1
+          fi
+      - name: Edge Function (deno check)
+        run: docker run --rm -v "$PWD":/app:ro -w /app denoland/deno:latest deno check supabase/functions/fetch-product-info/index.ts

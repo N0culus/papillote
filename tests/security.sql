@@ -14,6 +14,30 @@ insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data) value
   ('22222222-2222-4222-8222-222222222222', 'lea@test.invalid',     now(), '{"full_name":"Léa Test"}'),
   ('33333333-3333-4333-8333-333333333333', 'paul@test.invalid',    now(), '{"full_name":"Paul Test"}');
 
+-- Purge des listes inactives (fonction interne, testée en administrateur)
+do $$
+declare
+  old_l jsonb := public.create_list('Liste abandonnée', 'autre');
+  new_l jsonb := public.create_list('Liste active', 'autre');
+begin
+  update public.lists set last_seen_at = now() - interval '25 months' where owner_secret = old_l->>'owner_secret';
+  perform public._purge_inactive();
+  if exists (select 1 from public.lists where owner_secret = old_l->>'owner_secret') then
+    raise exception 'ECHEC: liste inactive non purgée';
+  end if;
+  if not exists (select 1 from public.lists where owner_secret = new_l->>'owner_secret') then
+    raise exception 'ECHEC: liste active purgée par erreur';
+  end if;
+  -- ouvrir une liste rafraîchit son activité
+  update public.lists set last_seen_at = now() - interval '23 months' where owner_secret = new_l->>'owner_secret';
+  perform public.owner_get_list(new_l->>'owner_secret');
+  if (select last_seen_at from public.lists where owner_secret = new_l->>'owner_secret') < now() - interval '1 hour' then
+    raise exception 'ECHEC: l''ouverture ne met pas à jour l''activité';
+  end if;
+  delete from public.lists where owner_secret = new_l->>'owner_secret';
+  delete from public.rate_events;
+end $$;
+
 set local role anon;
 
 do $$
@@ -67,6 +91,10 @@ begin
   begin
     perform public._list_id_by_owner('x');
     raise exception 'ECHEC: _list_id_by_owner appelable par anon';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public._purge_inactive();
+    raise exception 'ECHEC: _purge_inactive appelable par anon';
   exception when insufficient_privilege then null; end;
 
   -- 2. Création de liste + secrets longs --------------------------------------

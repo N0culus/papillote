@@ -178,6 +178,11 @@ create index if not exists rate_events_lookup_idx on public.rate_events (kind, k
 -- fonctionner par lien et peuvent être rattachées à un compte (claim_list).
 alter table public.lists
   add column if not exists owner_id uuid references auth.users (id) on delete set null;
+
+-- Dernière ouverture de la liste (propriétaire ou invité), mise à jour au plus une
+-- fois par jour. Sert à purger les listes abandonnées (voir _purge_inactive).
+alter table public.lists
+  add column if not exists last_seen_at timestamptz not null default now();
 create index if not exists lists_owner_idx on public.lists (owner_id);
 
 -- Réservation faite par un utilisateur connecté : il peut l'annuler depuis
@@ -280,6 +285,40 @@ as $$
      and exists (select 1 from public.lists where id = p_list_id and owner_id = auth.uid());
 $$;
 
+-- Note l'activité d'une liste (au plus une écriture par jour).
+create or replace function public._touch_list(p_list_id uuid)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.lists set last_seen_at = now()
+   where id = p_list_id and last_seen_at < now() - interval '1 day';
+$$;
+
+-- Entretien automatique (lancé chaque mois par pg_cron, voir fin du fichier) :
+--  * listes non ouvertes depuis 24 mois (avec articles et réservations) ;
+--  * invitations jamais acceptées depuis 12 mois ;
+--  * journal anti-spam de plus d'un jour.
+create or replace function public._purge_inactive()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_lists int;
+  v_invites int;
+begin
+  delete from public.lists where last_seen_at < now() - interval '24 months';
+  get diagnostics v_lists = row_count;
+  delete from public.list_invites where created_at < now() - interval '12 months';
+  get diagnostics v_invites = row_count;
+  delete from public.rate_events where created_at < now() - interval '1 day';
+  return jsonb_build_object('lists', v_lists, 'invites', v_invites);
+end;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 5. RPC publiques
 -- -----------------------------------------------------------------------------
@@ -362,6 +401,7 @@ as $$
 declare
   v_id uuid := public._list_id_by_owner(p_owner_secret);
 begin
+  perform public._touch_list(v_id);
   return (
     select jsonb_build_object(
       'id', l.id,
@@ -577,6 +617,7 @@ begin
   if public._is_list_owner(v_id) then
     raise exception 'own_list';
   end if;
+  perform public._touch_list(v_id);
 
   return (
     select jsonb_build_object(
@@ -973,6 +1014,8 @@ revoke all on function public._client_key()                         from public,
 revoke all on function public._list_id_by_owner(text)               from public, anon, authenticated;
 revoke all on function public._list_id_by_share(text)               from public, anon, authenticated;
 revoke all on function public._is_list_owner(uuid)                  from public, anon, authenticated;
+revoke all on function public._touch_list(uuid)                     from public, anon, authenticated;
+revoke all on function public._purge_inactive()                     from public, anon, authenticated;
 
 -- RPC publiques
 revoke all on function public.ping()                                                      from public, anon, authenticated;
@@ -1023,3 +1066,24 @@ grant execute on function public.owner_rotate_share_secret(text)                
 
 -- Aucune table n'est ajoutée à la publication supabase_realtime : le temps réel
 -- passe uniquement par Realtime Broadcast (messages sans données).
+
+-- -----------------------------------------------------------------------------
+-- 7. Entretien automatique (pg_cron, inclus dans l'offre gratuite de Supabase)
+--    Le 1er de chaque mois à 03:23 UTC : select public._purge_inactive().
+--    Si pg_cron n'est pas disponible, le reste du schéma s'installe quand même.
+-- -----------------------------------------------------------------------------
+do $cron$
+begin
+  if not exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    raise notice 'pg_cron indisponible : purge automatique non planifiée';
+    return;
+  end if;
+  begin
+    create extension if not exists pg_cron with schema pg_catalog;
+    perform cron.unschedule(jobid) from cron.job where jobname = 'papillote-purge';
+    perform cron.schedule('papillote-purge', '23 3 1 * *', 'select public._purge_inactive()');
+  exception when others then
+    raise notice 'Planification pg_cron impossible (%), purge non planifiée', sqlerrm;
+  end;
+end
+$cron$;
