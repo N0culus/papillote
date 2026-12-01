@@ -54,7 +54,7 @@ jobs:
           [ "$size" -gt 200 ] || { echo "::error::Sauvegarde anormalement petite"; exit 1; }
           echo "FILE=papillote-$stamp.sql.gz.age" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.cfg.outputs.ok == 'true'
         with:
           name: sauvegarde-${{ github.run_id }}

@@ -29,7 +29,7 @@ jobs:
       # psql 17 via Docker : indépendant des outils installés sur le runner
       PSQL: docker run --rm -i --network host -v ${{ github.workspace }}:/w -w /w postgres:17 psql
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Schéma (installation)
         run: $PSQL "$DB" -v ON_ERROR_STOP=1 -q -f tests/local-postgres-shim.sql -f supabase/schema.sql
       - name: Schéma (réinstallation = idempotence)
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Syntaxe JavaScript
         run: |
           docker run --rm -v "$PWD":/app:ro -w /app node:22-slim sh -c '
