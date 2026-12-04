@@ -211,6 +211,47 @@ create table if not exists public.list_invites (
 );
 create index if not exists list_invites_email_idx on public.list_invites (email);
 
+-- ---- Nouveautés et notifications push ----------------------------------------
+-- Dernière visite d'un membre (pastille « nouvelles idées », badges « Nouveau »)
+-- et son choix d'être prévenu des ajouts sur cette liste.
+alter table public.list_members
+  add column if not exists last_seen_at timestamptz not null default now();
+alter table public.list_members
+  add column if not exists notify boolean not null default false;
+
+-- Ajouts du propriétaire en attente de notification. On attend 15 minutes sans
+-- nouvel ajout avant d'envoyer UNE notification groupée (voir _push_collect).
+alter table public.lists add column if not exists notify_since timestamptz;
+alter table public.lists add column if not exists notify_last  timestamptz;
+create index if not exists lists_notify_idx on public.lists (notify_last) where notify_since is not null;
+
+-- Abonnement Web Push d'un appareil (un compte peut en avoir plusieurs).
+-- endpoint : adresse fournie par le service push du navigateur (Google, Mozilla,
+-- Apple, Microsoft) ; p256dh/auth : clés publiques de chiffrement de l'appareil.
+create table if not exists public.push_subscriptions (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  endpoint   text not null unique check (char_length(endpoint) between 20 and 1000),
+  p256dh     text not null check (char_length(p256dh) between 86 and 88),
+  auth       text not null check (char_length(auth) between 22 and 24),
+  created_at timestamptz not null default now(),
+  seen_at    timestamptz not null default now()
+);
+create index if not exists push_subscriptions_user_idx on public.push_subscriptions (user_id);
+
+-- Réglages internes, jamais exposés : adresse de la fonction d'envoi, secret partagé.
+create table if not exists public.app_settings (
+  key   text primary key,
+  value text not null
+);
+
+-- Envois en cours (identifiants pg_net), pour lire leurs réponses au passage suivant
+-- et supprimer les abonnements expirés.
+create table if not exists public.push_requests (
+  id         bigint primary key,
+  created_at timestamptz not null default now()
+);
+
 -- -----------------------------------------------------------------------------
 -- 3. Row Level Security : activée, sans AUCUNE policy + droits révoqués
 -- -----------------------------------------------------------------------------
@@ -221,7 +262,13 @@ alter table public.reservations enable row level security;
 alter table public.rate_events  enable row level security;
 alter table public.list_members enable row level security;
 alter table public.list_invites enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.app_settings       enable row level security;
+alter table public.push_requests      enable row level security;
 
+revoke all on table public.push_subscriptions from public, anon, authenticated;
+revoke all on table public.app_settings       from public, anon, authenticated;
+revoke all on table public.push_requests      from public, anon, authenticated;
 revoke all on table public.lists        from public, anon, authenticated;
 revoke all on table public.items        from public, anon, authenticated;
 revoke all on table public.reservations from public, anon, authenticated;
@@ -315,6 +362,9 @@ begin
   delete from public.list_invites where created_at < now() - interval '12 months';
   get diagnostics v_invites = row_count;
   delete from public.rate_events where created_at < now() - interval '1 day';
+  -- appareils qui n'ont pas ouvert Papillote depuis 12 mois : plus de notifications
+  delete from public.push_subscriptions where seen_at < now() - interval '12 months';
+  delete from public.push_requests where created_at < now() - interval '1 day';
   return jsonb_build_object('lists', v_lists, 'invites', v_invites);
 end;
 $$;
@@ -524,6 +574,10 @@ begin
       coalesce((select max(position) from public.items where list_id = v_list), 0) + 1
     )
     returning * into v_item;
+    -- nouvelle idée : notification groupée aux membres abonnés (voir _push_collect)
+    update public.lists
+       set notify_since = coalesce(notify_since, now()), notify_last = now()
+     where id = v_list;
   else
     update public.items
        set title = v_title, url = v_url, price = v_price, note = v_note,
@@ -611,6 +665,9 @@ set search_path = ''
 as $$
 declare
   v_id uuid := public._list_id_by_share(p_share_secret);
+  v_member boolean := false;
+  v_seen timestamptz;   -- visite précédente du membre (null si pas membre)
+  v_notify boolean := false;
 begin
   -- Garde-fou "pas de spoil" vérifié par la base : le propriétaire connecté
   -- ne reçoit jamais les réservations, même en ouvrant son lien de partage.
@@ -619,17 +676,29 @@ begin
   end if;
   perform public._touch_list(v_id);
 
+  -- Membre connecté : on retient sa visite précédente (badges « Nouveau »), puis on la met à jour.
+  if auth.uid() is not null then
+    update public.list_members m
+       set last_seen_at = now()
+      from (select last_seen_at, notify from public.list_members
+             where list_id = v_id and user_id = auth.uid() for update) old
+     where m.list_id = v_id and m.user_id = auth.uid()
+    returning old.last_seen_at, old.notify into v_seen, v_notify;
+    v_member := found;
+  end if;
+
   return (
     select jsonb_build_object(
       'title', l.title,
       'occasion', l.occasion,
-      'is_member', exists (
-        select 1 from public.list_members m where m.list_id = l.id and m.user_id = auth.uid()
-      ),
+      'is_member', v_member,
+      'notify', coalesce(v_notify, false),
       'items', coalesce((
         select jsonb_agg(
           jsonb_build_object(
             'id', i.id,
+            -- ajoutée depuis la dernière visite de ce membre
+            'is_new', coalesce(i.created_at > v_seen, false),
             'title', i.title,
             'url', i.url,
             'price', i.price,
@@ -812,7 +881,10 @@ begin
     'shared', coalesce((
       select jsonb_agg(jsonb_build_object(
         'title', l.title, 'occasion', l.occasion,
-        'share_secret', l.share_secret, 'joined_at', m.created_at
+        'share_secret', l.share_secret, 'joined_at', m.created_at,
+        'notify', m.notify,
+        'new_count', (select count(*) from public.items i
+                       where i.list_id = l.id and i.created_at > m.last_seen_at)
       ) order by m.created_at desc)
       from public.list_members m
       join public.lists l on l.id = m.list_id
@@ -1000,6 +1072,230 @@ begin
 end;
 $$;
 
+-- ---- Notifications push (comptes connectés, facultatives) ---------------------
+-- Chemin d'une notification :
+--   owner_upsert_item (ajout) -> lists.notify_since/notify_last
+--   pg_cron toutes les 5 min -> _push_tick() -> _push_collect() (listes calmes depuis 15 min)
+--   -> pg_net POST vers l'Edge Function send-notifications (secret partagé)
+--   -> chiffrement RFC 8291 + signature VAPID -> service push du navigateur -> appareil.
+-- L'Edge Function n'a AUCUN accès à la base : elle reçoit les messages et les envoie.
+
+-- Seuls les services push des navigateurs sont acceptés : la fonction d'envoi ne peut
+-- donc jamais être détournée vers une autre adresse (SSRF).
+create or replace function public._push_endpoint_ok(p text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p is not null
+     and char_length(p) between 20 and 1000
+     and p ~ '^https://(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)/[!-~]+$';
+$$;
+
+-- Enregistre (ou rafraîchit) l'abonnement push de CET appareil pour le compte connecté.
+create or replace function public.push_subscribe(p_endpoint text, p_p256dh text, p_auth text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  if not public._push_endpoint_ok(p_endpoint)
+     or p_p256dh is null or p_p256dh !~ '^[A-Za-z0-9_-]{86,88}={0,2}$'
+     or p_auth is null or p_auth !~ '^[A-Za-z0-9_-]{22,24}={0,2}$' then
+    raise exception 'invalid_input';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('papillote.push:' || v_uid::text));
+  -- un même appareil peut changer de compte : l'abonnement suit le dernier compte connecté
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  values (v_uid, p_endpoint, p_p256dh, p_auth)
+  on conflict (endpoint) do update
+    set user_id = v_uid, p256dh = excluded.p256dh, auth = excluded.auth, seen_at = now();
+
+  -- au plus 10 appareils par compte : on oublie les plus anciens
+  delete from public.push_subscriptions
+   where user_id = v_uid
+     and id not in (select id from public.push_subscriptions where user_id = v_uid
+                     order by seen_at desc limit 10);
+end;
+$$;
+
+-- Oublie l'abonnement de cet appareil (déconnexion).
+create or replace function public.push_unsubscribe(p_endpoint text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'auth_required';
+  end if;
+  delete from public.push_subscriptions where endpoint = p_endpoint and user_id = auth.uid();
+end;
+$$;
+
+-- Être prévenu (ou non) des nouvelles idées d'une liste partagée avec moi.
+create or replace function public.set_list_notify(p_share_secret text, p_on boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid := public._list_id_by_share(p_share_secret);
+begin
+  if auth.uid() is null then
+    raise exception 'auth_required';
+  end if;
+  update public.list_members set notify = coalesce(p_on, false)
+   where list_id = v_id and user_id = auth.uid();
+  if not found then
+    raise exception 'not_found';
+  end if;
+end;
+$$;
+
+-- (interne) Prépare les notifications des listes sans nouvel ajout depuis p_quiet,
+-- et remet leur compteur à zéro. Un membre qui a déjà vu les nouveautés n'est pas notifié.
+create or replace function public._push_collect(p_quiet interval default interval '15 minutes')
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_lists uuid[];
+  v_out jsonb;
+begin
+  select array_agg(id) into v_lists from (
+    select id from public.lists
+     where notify_since is not null and notify_last <= now() - p_quiet
+     order by notify_last
+     limit 100
+     for update skip locked
+  ) t;
+  if v_lists is null then
+    return '[]'::jsonb;
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'sub', s.id,
+           'endpoint', s.endpoint,
+           'p256dh', s.p256dh,
+           'auth', s.auth,
+           'topic', replace(l.id::text, '-', ''),
+           'title', 'Papillote 🎁',
+           'body', case when c.n = 1 then '1 nouvelle idée' else c.n || ' nouvelles idées' end
+                   || ' dans « ' || l.title || ' »',
+           'url', '#/s/' || l.share_secret
+         )), '[]'::jsonb)
+    into v_out
+    from public.lists l
+    join public.list_members m on m.list_id = l.id and m.notify
+    cross join lateral (
+      select count(*) as n from public.items i
+       where i.list_id = l.id and i.created_at >= l.notify_since and i.created_at > m.last_seen_at
+    ) c
+    join public.push_subscriptions s on s.user_id = m.user_id
+   where l.id = any (v_lists)
+     and c.n > 0
+     and m.user_id is distinct from l.owner_id;
+
+  update public.lists set notify_since = null, notify_last = null where id = any (v_lists);
+  return v_out;
+end;
+$$;
+
+-- (interne, pg_cron toutes les 5 min) Lit les réponses des envois précédents
+-- (abonnements expirés -> supprimés), puis envoie les notifications prêtes.
+create or replace function public._push_tick()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_url text;
+  v_secret text;
+  v_msgs jsonb;
+  v_req bigint;
+  r record;
+begin
+  if to_regclass('net._http_response') is null then
+    return; -- pg_net absent (tests locaux) : rien à faire
+  end if;
+
+  for r in
+    select q.id, x.status_code, x.content
+      from public.push_requests q
+      join net._http_response x on x.id = q.id
+  loop
+    begin
+      if r.status_code = 200 then
+        delete from public.push_subscriptions
+         where id in (select jsonb_array_elements_text(r.content::jsonb -> 'gone')::uuid);
+      end if;
+    exception when others then
+      null; -- réponse illisible : on l'ignore
+    end;
+    delete from public.push_requests where id = r.id;
+  end loop;
+  delete from public.push_requests where created_at < now() - interval '1 day';
+
+  select value into v_url from public.app_settings where key = 'push_url';
+  select value into v_secret from public.app_settings where key = 'push_secret';
+  if v_url is null or v_secret is null then
+    return;
+  end if;
+
+  v_msgs := public._push_collect();
+  if jsonb_array_length(v_msgs) = 0 then
+    return; -- rien à envoyer : la fonction d'envoi n'est même pas appelée
+  end if;
+
+  execute 'select net.http_post(url := $1, body := $2, headers := $3, timeout_milliseconds := 30000)'
+     into v_req
+    using v_url,
+          jsonb_build_object('messages', v_msgs),
+          jsonb_build_object('Content-Type', 'application/json', 'x-papillote-secret', v_secret);
+  insert into public.push_requests (id) values (v_req);
+end;
+$$;
+
+-- (interne, à lancer UNE fois dans le SQL Editor) Active l'envoi des notifications :
+--   select public._push_setup('https://<projet>.supabase.co/functions/v1/send-notifications', '<secret>');
+-- Le secret est le même que PUSH_CRON_SECRET dans les secrets de l'Edge Function.
+create or replace function public._push_setup(p_url text, p_secret text)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_url is null or p_url !~ '^https://[a-z0-9]+\.supabase\.co/functions/v1/[a-z0-9-]+$' then
+    raise exception 'URL invalide (attendu : https://<projet>.supabase.co/functions/v1/send-notifications)';
+  end if;
+  if p_secret is null or p_secret !~ '^[A-Za-z0-9_-]{32,128}$' then
+    raise exception 'Secret invalide (32 à 128 caractères A-Z a-z 0-9 _ -)';
+  end if;
+  create extension if not exists pg_net with schema extensions;
+  create extension if not exists pg_cron with schema pg_catalog;
+  insert into public.app_settings (key, value) values ('push_url', p_url), ('push_secret', p_secret)
+  on conflict (key) do update set value = excluded.value;
+  perform cron.unschedule(jobid) from cron.job where jobname = 'papillote-push';
+  perform cron.schedule('papillote-push', '*/5 * * * *', 'select public._push_tick()');
+  return 'Notifications activées : envoi vérifié toutes les 5 minutes.';
+end;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Droits d'exécution
 --    Supabase accorde EXECUTE à anon/authenticated par défaut sur les nouvelles
@@ -1016,6 +1312,10 @@ revoke all on function public._list_id_by_share(text)               from public,
 revoke all on function public._is_list_owner(uuid)                  from public, anon, authenticated;
 revoke all on function public._touch_list(uuid)                     from public, anon, authenticated;
 revoke all on function public._purge_inactive()                     from public, anon, authenticated;
+revoke all on function public._push_endpoint_ok(text)               from public, anon, authenticated;
+revoke all on function public._push_collect(interval)              from public, anon, authenticated;
+revoke all on function public._push_tick()                          from public, anon, authenticated;
+revoke all on function public._push_setup(text, text)               from public, anon, authenticated;
 
 -- RPC publiques
 revoke all on function public.ping()                                                      from public, anon, authenticated;
@@ -1056,6 +1356,14 @@ grant execute on function public.my_lists()                                     
 grant execute on function public.claim_list(text)                                            to authenticated;
 grant execute on function public.join_list(text)                                             to authenticated;
 grant execute on function public.leave_list(text)                                            to authenticated;
+
+-- Notifications : utilisateurs connectés uniquement
+revoke all on function public.push_subscribe(text, text, text)                               from public, anon, authenticated;
+revoke all on function public.push_unsubscribe(text)                                         from public, anon, authenticated;
+revoke all on function public.set_list_notify(text, boolean)                                 from public, anon, authenticated;
+grant execute on function public.push_subscribe(text, text, text)                            to authenticated;
+grant execute on function public.push_unsubscribe(text)                                      to authenticated;
+grant execute on function public.set_list_notify(text, boolean)                              to authenticated;
 
 -- Partage (propriétaire, vérifié par owner_secret ; fonctionne aussi sans compte)
 grant execute on function public.owner_get_access(text)                                                     to anon, authenticated;

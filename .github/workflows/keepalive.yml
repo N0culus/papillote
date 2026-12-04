@@ -50,7 +50,7 @@ jobs:
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')
           site="https://${owner}.github.io/${GITHUB_REPOSITORY#*/}"
           fail=0
-          for f in index.html js/app.js js/api.js js/auth.js js/vendor/supabase/supabase.js sw.js; do
+          for f in index.html js/app.js js/api.js js/auth.js js/push.js js/vendor/supabase/supabase.js sw.js; do
             if ! curl -fsS --max-time 30 "$site/$f" -o /tmp/live; then
               echo "::error::$site/$f inaccessible"; fail=1; continue
             fi
@@ -65,7 +65,7 @@ jobs:
       - name: Sécurité en production
         run: |
           fail=0
-          for t in lists items reservations list_members list_invites rate_events; do
+          for t in lists items reservations list_members list_invites rate_events push_subscriptions app_settings push_requests; do
             code=$(curl -s -o /tmp/body -w '%{http_code}' --max-time 30 \
               "${SUPABASE_URL%/}/rest/v1/$t?select=*&limit=1" -H "apikey: $KEY")
             if [ "$code" = "200" ] && [ "$(cat /tmp/body)" != "[]" ]; then
@@ -74,7 +74,7 @@ jobs:
               echo "OK table $t fermée (HTTP $code)"
             fi
           done
-          for fn in _purge_inactive _client_key _gen_secret; do
+          for fn in _purge_inactive _client_key _gen_secret _push_collect _push_tick _push_setup; do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
               "${SUPABASE_URL%/}/rest/v1/rpc/$fn" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
             if [ "$code" -lt 300 ]; then

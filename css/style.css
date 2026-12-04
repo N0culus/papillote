@@ -279,6 +279,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .badge-group { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
 .badge-mine { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
 .badge-taken { background: var(--berry-soft); color: var(--text); border-color: var(--berry); }
+.badge-new { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); color: var(--text); border-color: var(--accent); }
+.list-card-badges { gap: 0.4rem; }
 
 .item-form { scroll-margin-top: 1rem; }
 .img-preview img { max-height: 10rem; border-radius: var(--radius-sm); margin-top: 0.5rem; }

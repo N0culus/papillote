@@ -35,14 +35,14 @@ async function loadConfig() {
   } catch {
     throw new ConfigError('config.js introuvable');
   }
-  const { SUPABASE_URL: url, SUPABASE_ANON_KEY: key } = mod;
+  const { SUPABASE_URL: url, SUPABASE_ANON_KEY: key, VAPID_PUBLIC_KEY: vapidKey = '' } = mod;
   if (!url || !key || /VOTRE/i.test(url + key)) throw new ConfigError('config.js non rempli');
   try {
     if (new URL(url).protocol !== 'https:') throw new Error();
   } catch {
     throw new ConfigError('SUPABASE_URL invalide');
   }
-  return { url: url.replace(/\/+$/, ''), key };
+  return { url: url.replace(/\/+$/, ''), key, vapidKey: /^[A-Za-z0-9_-]{80,100}$/.test(vapidKey) ? vapidKey : '' };
 }
 
 export async function getConfig() {
@@ -141,6 +141,14 @@ export const myLists = () => rpc('my_lists', {});
 export const claimList = (ownerSecret) => rpc('claim_list', { p_owner_secret: ownerSecret });
 export const joinList = (shareSecret) => rpc('join_list', { p_share_secret: shareSecret });
 export const leaveList = (shareSecret) => rpc('leave_list', { p_share_secret: shareSecret });
+
+// ---- Notifications push (comptes connectés) -------------------------------------
+
+export const pushSubscribe = (endpoint, p256dh, auth) =>
+  rpc('push_subscribe', { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth });
+export const pushUnsubscribe = (endpoint) => rpc('push_unsubscribe', { p_endpoint: endpoint });
+export const setListNotify = (shareSecret, on) =>
+  rpc('set_list_notify', { p_share_secret: shareSecret, p_on: on });
 
 /** cancelToken peut être null : la base accepte alors le compte qui a réservé. */
 export const sharedCancel = (shareSecret, reservationId, cancelToken) =>

@@ -7,6 +7,14 @@ import { setTheme, burst, OCCASION_LABELS } from '../theme.js';
 import { h, formatPrice, hostOf, toast, announce, debounce } from '../utils.js';
 import { shell, skeletonCards, errorState, googleButton } from './ui.js';
 import { currentUser, firstName } from '../auth.js';
+import { pushSupport, enablePush } from '../push.js';
+
+const PUSH_HELP = {
+  'ios-install': 'Sur iPhone et iPad, ajoute d’abord Papillote à l’écran d’accueil (bouton Partager → « Sur l’écran d’accueil »), puis ouvre-la depuis son icône.',
+  denied: 'Les notifications sont bloquées pour ce site : autorise-les dans les réglages du navigateur (icône à gauche de l’adresse), puis réessaie.',
+  unsupported: 'Ce navigateur ne permet pas les notifications.',
+  off: 'Les notifications ne sont pas encore disponibles.',
+};
 
 function spoilerScreen(root, title, editHref, occasion) {
   setTheme(occasion);
@@ -71,6 +79,12 @@ export async function sharedView(root, { secret }, ctx) {
   let seq = 0;
   const amounts = new Map(); // montants en cours de saisie, conservés entre deux rendus
   const isMine = (r) => r.mine === true || store.isMine(r.id);
+  // idées ajoutées depuis la visite précédente (membres connectés) : gardées pendant la visite
+  const newIds = new Set();
+  const collectNew = (d) => d.items.forEach((i) => i.is_new && newIds.add(i.id));
+  collectNew(data);
+  const pushOn = (await pushSupport().catch(() => 'off')) !== 'off';
+  if (!ctx.alive()) return;
 
   const nameInput = h('input', {
     id: 'guest-name',
@@ -97,10 +111,49 @@ export async function sharedView(root, { secret }, ctx) {
     } else if (data.is_member) {
       accountBar.replaceChildren(
         h('p', { class: 'hint' }, '✓ Cette liste est dans « Partagées avec moi ».'),
+        pushOn
+          ? h(
+              'button',
+              { class: 'btn btn-ghost btn-small', type: 'button', 'aria-pressed': String(!!data.notify), onclick: toggleNotify },
+              data.notify ? '🔕 Ne plus me prévenir' : '🔔 Me prévenir des nouvelles idées',
+            )
+          : null,
         h('button', { class: 'link-btn', type: 'button', onclick: leave }, 'Retirer de mes listes'),
       );
     } else accountBar.replaceChildren();
   };
+  async function toggleNotify(e) {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (data.notify) {
+        await api.setListNotify(secret, false);
+        data.notify = false;
+        toast('Plus de notification pour cette liste.');
+      } else {
+        const support = await pushSupport();
+        if (support !== 'ok') {
+          toast(PUSH_HELP[support] ?? PUSH_HELP.unsupported, 'warn');
+          btn.disabled = false;
+          return;
+        }
+        await enablePush();
+        await api.setListNotify(secret, true);
+        data.notify = true;
+        toast('C’est noté : tu recevras une notification quand de nouvelles idées seront ajoutées 🔔', 'success');
+      }
+      if (ctx.alive()) renderAccountBar();
+    } catch (err) {
+      const msg =
+        err.code === 'denied' ? PUSH_HELP.denied
+        : err.code === 'dismissed' ? 'Notifications non autorisées : rien n’a changé.'
+        : err.code === 'invalid_input' ? 'Ce navigateur n’est pas compatible avec les notifications de Papillote.'
+        : err instanceof api.ApiError ? err.message
+        : 'Impossible d’activer les notifications sur ce navigateur.';
+      toast(msg, 'error');
+      btn.disabled = false;
+    }
+  }
   async function leave() {
     try {
       await api.leaveList(secret);
@@ -178,6 +231,7 @@ export async function sharedView(root, { secret }, ctx) {
           { class: 'meta' },
           item.price != null ? h('span', { class: 'price' }, formatPrice(item.price)) : null,
           item.kind === 'group' ? h('span', { class: 'badge badge-group' }, 'Cadeau à plusieurs') : null,
+          newIds.has(item.id) ? h('span', { class: 'badge badge-new' }, '✨ Nouveau') : null,
         ),
         item.note ? h('p', { class: 'note' }, item.note) : null,
         item.url
@@ -337,6 +391,7 @@ export async function sharedView(root, { secret }, ctx) {
     const after = reservationIndex(next);
     signature = sig;
     data = next;
+    collectNew(data);
     render();
 
     if (!quiet) {
@@ -375,6 +430,11 @@ export async function sharedView(root, { secret }, ctx) {
   window.addEventListener('focus', onVisible);
 
   render();
+  if (newIds.size) {
+    const msg = newIds.size === 1 ? '1 nouvelle idée depuis ta dernière visite ✨' : `${newIds.size} nouvelles idées depuis ta dernière visite ✨`;
+    toast(msg, 'live');
+    announce(msg);
+  }
 
   return () => {
     clearInterval(timer);

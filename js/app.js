@@ -1,6 +1,7 @@
 // Point d'entrée : vérifie la configuration puis démarre le routeur.
 import { getClient, ConfigError } from './api.js';
-import { initAuth } from './auth.js';
+import { initAuth, currentUser } from './auth.js';
+import { syncPush } from './push.js';
 import { startRouter, navigate } from './router.js';
 import { homeView, notFoundView } from './views/home.js';
 import { ownerView } from './views/owner.js';
@@ -48,12 +49,17 @@ async function main() {
   // Connexion/déconnexion : on réaffiche la page courante avec le nouvel utilisateur.
   let authError = null;
   try {
-    authError = await initAuth(() => navigate(location.hash || '#/'));
+    authError = await initAuth(() => {
+      if (currentUser()) syncPush().catch(() => {});
+      navigate(location.hash || '#/');
+    });
   } catch {
     authError = 'Impossible de vérifier ta connexion. Tu peux continuer sans compte.';
   }
   startRouter(root, routes, notFoundView);
   if (authError) toast(authError, 'error');
+  // notifications déjà autorisées sur cet appareil : on garde l'abonnement à jour
+  if (currentUser()) syncPush().catch(() => {});
 }
 
 main();

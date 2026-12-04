@@ -201,6 +201,37 @@ Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`l
 - Un invité connecté qui ouvre un lien de partage voit la liste s'ajouter à « Partagées avec moi ».
 - Par prudence, fais une sauvegarde avant : *Database → Backups*, ou un export du *Table Editor*.
 
+### Nouveautés et notifications
+
+Pour les personnes connectées qui ont une liste dans « Partagées avec moi » :
+- **Pastille « ✨ 3 nouvelles idées »** sur le tableau de bord, et badge **✨ Nouveau** sur chaque idée ajoutée depuis leur dernière visite. Rien à configurer.
+- **🔔 Me prévenir des nouvelles idées** (bouton dans la liste) : une vraie notification sur le téléphone ou l'ordinateur. Elle est **groupée** : si tu ajoutes 8 idées d'affilée, tes proches reçoivent *une* notification « 8 nouvelles idées dans « Noël 2026 » », 15 à 20 minutes après ton dernier ajout. Le propriétaire n'en reçoit jamais, et les réservations ne déclenchent rien (pas de spoil).
+- **iPhone / iPad** : les notifications web ne marchent que si Papillote est **ajoutée à l'écran d'accueil** (iOS 16.4 ou plus récent). Android, Windows, Mac et Linux : directement dans le navigateur.
+- Se déconnecter arrête les notifications sur cet appareil ; « Retirer de mes listes » les arrête pour cette liste.
+
+**Activation (une seule fois, ≈ 5 minutes)** — tout est gratuit :
+
+```bash
+cd ~/Documents/Papillote
+# 1. Clés (une seule fois ! les régénérer obligerait chacun à réactiver la cloche)
+umask 077
+docker run --rm -v "$PWD/scripts":/s:ro denoland/deno:latest run /s/push-keys.ts > ~/papillote-push.env
+grep VAPID_PUBLIC_KEY ~/papillote-push.env     # -> à mettre dans config.js (VAPID_PUBLIC_KEY)
+# 2. Secrets de la fonction d'envoi, puis déploiement
+supabase secrets set --env-file ~/papillote-push.env
+supabase functions deploy send-notifications --no-verify-jwt
+```
+3. Supabase → **SQL Editor** : exécute `supabase/schema.sql`, puis (en remplaçant le secret par la valeur `PUSH_CRON_SECRET` du fichier) :
+   ```sql
+   select public._push_setup('https://TON_REF.supabase.co/functions/v1/send-notifications', 'PUSH_CRON_SECRET');
+   ```
+   Réponse attendue : « Notifications activées… ». Vérifie avec `select jobname, schedule from cron.job;` (`papillote-push` toutes les 5 minutes).
+4. Pousse `config.js` sur GitHub.
+
+Garde `~/papillote-push.env` avec ta clé de sauvegarde (gestionnaire de mots de passe) : il contient la clé privée.
+
+**Comment ça marche** : à chaque ajout, la base note la liste. Toutes les 5 minutes, `pg_cron` regarde s'il y a des listes « calmes depuis 15 minutes » ; s'il y en a (et seulement dans ce cas), la base appelle la fonction `send-notifications` via `pg_net`, avec un secret. La fonction chiffre chaque message pour l'appareil destinataire et l'envoie au service push de son navigateur. Les abonnements expirés (appareil changé, notifications coupées) sont supprimés automatiquement.
+
 ## Entretien et pérennité
 
 ### Ce qui tourne tout seul
@@ -211,7 +242,8 @@ Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`l
 | Chaque jour | **Surveillance quotidienne** | Garde Supabase éveillé ; vérifie que le site répond et que les fichiers en ligne sont identiques au dépôt ; revérifie en production que les tables sont fermées, les fonctions internes interdites et que seule la connexion Google est active ; réactive les tâches planifiées (GitHub les coupe après 60 jours sans commit). |
 | Chaque dimanche | **Sauvegarde chiffrée** | Exporte les données, les chiffre avec ta clé publique `age`, les garde 30 jours (Actions → Artifacts). |
 | Le 1er du mois | **Entretien mensuel** | Ouvre une issue (= un e-mail) avec la checklist ci-dessous et signale une nouvelle version de supabase-js. |
-| Le 1er du mois | **pg_cron** (dans Supabase) | `_purge_inactive()` : supprime les listes non ouvertes depuis 24 mois, les invitations de plus de 12 mois, le journal anti-spam. |
+| Le 1er du mois | **pg_cron** (dans Supabase) | `_purge_inactive()` : supprime les listes non ouvertes depuis 24 mois, les invitations de plus de 12 mois, les appareils inactifs depuis 12 mois, le journal anti-spam. |
+| Toutes les 5 min | **pg_cron** `papillote-push` | Envoie les notifications prêtes (n'appelle la fonction d'envoi que s'il y a quelque chose à envoyer). |
 | Chaque mois | **Dependabot** | Propose une PR quand une action GitHub a une mise à jour ; les Tests tournent dessus. |
 
 Tout échec déclenche un e-mail de GitHub.
@@ -229,7 +261,7 @@ Tout échec déclenche un e-mail de GitHub.
    - Secret GitHub `SUPABASE_DB_URL` = Supabase → **Connect** → **Session pooler** → l'URI, en remplaçant `[YOUR-PASSWORD]` par le mot de passe de la base (oublié ? *Project Settings → Database → Reset database password*). Le pooler est nécessaire : les serveurs GitHub n'ont pas d'IPv6.
    - Actions → **Sauvegarde chiffrée** → *Run workflow* : doit finir en vert avec un artefact.
    - Ce secret donne un accès complet à la base : il n'est utilisé que par ce workflow, jamais sur les Pull Requests.
-3. **GitHub → Settings → Advanced Security** (ou *Code security*) : active *Dependabot alerts*, *Dependabot security updates*, *Secret scanning* + *Push protection*, *Private vulnerability reporting*, et *CodeQL analysis → Default setup*.
+3. **GitHub → Settings → Advanced Security** : *Private vulnerability reporting* → **Enable** ; *Dependabot alerts* et *Malware alerts* → On ; *Dependabot security updates* → On ; *CodeQL analysis* → **Set up → Default** ; *Secret Protection* activée avec *Push protection* → On. Laisse *AI Scan* désactivé (consomme des crédits payants).
 4. **Double authentification (2FA)** sur GitHub, Google et Supabase, avec les codes de secours rangés : celui qui prend ton compte GitHub prend ton site.
 5. **Notifications** : GitHub → Settings → Notifications → *Actions* : « Only notify for failed workflows », par e-mail.
 
@@ -315,6 +347,14 @@ La session est conservée dans le `localStorage` du navigateur (fonctionnement s
 
 **Edge Function `fetch-product-info`** : refuse tout sauf `http(s)` sur les ports 80/443, sans identifiants dans l'URL ; refuse `localhost`, les noms internes et les IP privées/loopback/link-local/CGNAT/multicast (IPv4 et IPv6, y compris `::ffff:127.0.0.1`, NAT64, 6to4) ; résout le DNS et vérifie **chaque IP à chaque redirection** (redirections suivies à la main, 3 max) ; timeout de 6 s ; 600 Ko max ; HTML uniquement ; 20 requêtes/minute/IP.
 
+**Notifications push.**
+- La fonction `send-notifications` n'a **aucun accès à la base** (pas de clé `service_role`) : elle reçoit les messages préparés par la base et les envoie.
+- Elle exige un secret partagé (comparé en temps constant).
+- Elle n'envoie **qu'aux services push des navigateurs** (Google, Mozilla, Apple, Microsoft) : la base comme la fonction refusent toute autre adresse, donc pas de SSRF possible. Testé dans `tests/security.sql`.
+- Chaque message est **chiffré de bout en bout** pour l'appareil (RFC 8291 ; implémentation testée contre le vecteur officiel de la RFC) : les services push ne peuvent pas le lire.
+- Il ne contient que le nom de la liste, le nombre d'idées et le lien de partage, que le destinataire connaît déjà.
+- Les abonnements ne sont ni lisibles ni modifiables via l'API (table fermée). Un compte ne peut abonner que ses appareils, et seulement aux listes dont il est membre (10 appareils max).
+
 **XSS.** Aucun `innerHTML` dans le code : tout contenu utilisateur est inséré comme nœud texte. Les `href`/`src` sont filtrés (`http`/`https` seulement) et les liens externes portent `rel="noopener noreferrer nofollow"`.
 
 ### Limites honnêtes (à connaître)
@@ -342,6 +382,9 @@ La session est conservée dans le `localStorage` du navigateur (fonctionnement s
 
 | Symptôme | Piste |
 |---|---|
+| Pas de bouton 🔔 dans une liste partagée | Il faut être connecté et avoir la liste dans « Partagées avec moi » ; et `VAPID_PUBLIC_KEY` doit être rempli dans `config.js`. |
+| « Sur iPhone et iPad, ajoute d'abord Papillote à l'écran d'accueil » | Limite d'Apple : Partager → « Sur l'écran d'accueil », puis ouvrir Papillote depuis l'icône et réactiver la cloche. |
+| La cloche est activée mais aucune notification | Attendre 20 min après le dernier ajout. Puis Supabase → SQL : `select * from cron.job_run_details where command like '%_push_tick%' order by start_time desc limit 5;` et *Edge Functions → send-notifications → Logs* (« N envoyées / expirées / en échec »). `403` = secret différent entre `_push_setup` et `PUSH_CRON_SECRET` ; `not_configured` = secrets VAPID manquants. |
 | « Se connecter » renvoie une erreur `provider is not enabled` | Le fournisseur Google n'est pas activé dans Supabase (étape 10c). |
 | Après Google : `redirect_uri_mismatch` | L'URI de redirection dans Google Cloud doit être exactement `https://<ref>.supabase.co/auth/v1/callback`. |
 | Retour sur le site mais pas connecté / arrive sur une autre adresse | Ajoute l'adresse exacte du site (avec `/papillote/` à la fin) dans *Redirect URLs* (étape 10c). |

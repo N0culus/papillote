@@ -110,6 +110,16 @@ function listCard(l, actions) {
     'article',
     { class: 'card list-card' },
     h('div', { class: 'list-card-title' }, h('span', { 'aria-hidden': 'true' }, occ.emoji), h('h3', null, l.title)),
+    l.new_count > 0 || l.notify
+      ? h(
+          'div',
+          { class: 'row wrap list-card-badges' },
+          l.new_count > 0
+            ? h('span', { class: 'badge badge-new' }, l.new_count === 1 ? '✨ 1 nouvelle idée' : `✨ ${l.new_count} nouvelles idées`)
+            : null,
+          l.notify ? h('span', { class: 'badge', title: 'Notifications activées pour cette liste' }, '🔔 Notifications') : null,
+        )
+      : null,
     h('div', { class: 'row wrap' }, actions),
   );
 }

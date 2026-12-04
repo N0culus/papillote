@@ -38,6 +38,186 @@ begin
   delete from public.rate_events;
 end $$;
 
+-- Nouveautés et notifications push (logique interne, testée en administrateur ;
+-- auth.uid() est simulé avec request.jwt.claims). now() est figé dans une transaction :
+-- on recule donc les dates à la main pour simuler le temps qui passe.
+do $$
+declare
+  l jsonb := public.create_list('Liste notif', 'noel');
+  ow text := l->>'owner_secret';
+  sh text := l->>'share_secret';
+  v_list uuid := (l->>'id')::uuid;
+  u_owner constant uuid := '11111111-1111-4111-8111-111111111111';
+  u_guest constant uuid := '22222222-2222-4222-8222-222222222222';
+  u_other constant uuid := '33333333-3333-4333-8333-333333333333';
+  ep_guest constant text := 'https://fcm.googleapis.com/fcm/send/test-lea-appareil-1';
+  ep_other constant text := 'https://updates.push.services.mozilla.com/wpush/v2/test-paul';
+  k_p256 constant text := 'B' || repeat('A', 86);
+  k_auth constant text := repeat('A', 22);
+  bad text;
+  msgs jsonb;
+  v_shared jsonb;
+  v_view jsonb;
+  n int;
+begin
+  -- Léa a la liste et veut être prévenue ; Paul a la liste mais pas les notifications
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest)::text, true);
+  perform public.join_list(sh);
+  perform public.push_subscribe(ep_guest, k_p256, k_auth);
+  perform public.push_subscribe(ep_guest, k_p256, k_auth); -- idempotent
+  perform public.set_list_notify(sh, true);
+
+  -- Adresses push refusées : uniquement les services push des navigateurs (anti-SSRF)
+  foreach bad in array array[
+    'http://fcm.googleapis.com/fcm/send/abcdefghij',
+    'https://169.254.169.254/latest/meta-data/iam',
+    'https://localhost/fcm/send/abcdefghijklmnop',
+    'https://fcm.googleapis.com.evil.example/fcm/send/x',
+    'https://evil.example/?u=https://fcm.googleapis.com/',
+    'https://user@fcm.googleapis.com/fcm/send/abcdef',
+    'https://fcm.googleapis.com:8443/fcm/send/abcdef',
+    'https://x.notify.windows.com.evil.example/w/abc',
+    'https://fcm.googleapis.com/fcm/send/a b c d e f'
+  ] loop
+    begin
+      perform public.push_subscribe(bad, k_p256, k_auth);
+      raise exception 'ECHEC: adresse push acceptée : %', bad;
+    exception when others then
+      if sqlerrm <> 'invalid_input' then raise; end if;
+    end;
+  end loop;
+  begin
+    perform public.push_subscribe(ep_guest || '-2', 'B' || repeat('A', 10), k_auth);
+    raise exception 'ECHEC: clé p256dh invalide acceptée';
+  exception when others then
+    if sqlerrm <> 'invalid_input' then raise; end if;
+  end;
+
+  perform set_config('request.jwt.claims', json_build_object('sub', u_other)::text, true);
+  perform public.join_list(sh);
+  perform public.push_subscribe(ep_other, k_p256, k_auth);
+  -- Paul ne peut pas désabonner l'appareil de Léa
+  perform public.push_unsubscribe(ep_guest);
+  if not exists (select 1 from public.push_subscriptions where endpoint = ep_guest and user_id = u_guest) then
+    raise exception 'ECHEC: un compte supprime l''abonnement d''un autre';
+  end if;
+  -- Au plus 10 appareils par compte
+  for n in 1..12 loop
+    perform public.push_subscribe('https://fcm.googleapis.com/fcm/send/paul-' || n, k_p256, k_auth);
+  end loop;
+  if (select count(*) from public.push_subscriptions where user_id = u_other) <> 10 then
+    raise exception 'ECHEC: plus de 10 appareils par compte';
+  end if;
+  delete from public.push_subscriptions where user_id = u_other and endpoint <> ep_other;
+
+  -- Un compte qui n'a pas la liste ne peut pas s'y abonner
+  perform set_config('request.jwt.claims', json_build_object('sub', u_owner)::text, true);
+  begin
+    perform public.set_list_notify(sh, true);
+    raise exception 'ECHEC: abonnement à une liste dont on n''est pas membre';
+  exception when others then
+    if sqlerrm <> 'not_found' then raise; end if;
+  end;
+  perform set_config('request.jwt.claims', '', true);
+
+  -- Dernière visite des membres : il y a une heure. Le propriétaire ajoute 2 idées.
+  update public.list_members set last_seen_at = now() - interval '1 hour' where list_id = v_list;
+  perform public.owner_upsert_item(ow, 'Idée 1');
+  perform public.owner_upsert_item(ow, 'Idée 2');
+  if (select notify_since from public.lists where id = v_list) is null then
+    raise exception 'ECHEC: ajout non enregistré pour notification';
+  end if;
+
+  -- Pas encore 15 minutes de calme : rien n'est envoyé
+  if jsonb_array_length(public._push_collect()) <> 0 then
+    raise exception 'ECHEC: notification envoyée sans attendre le regroupement';
+  end if;
+
+  -- 20 minutes plus tard : UNE notification, pour Léa seulement (Paul n'est pas abonné)
+  update public.lists set notify_last = now() - interval '20 minutes' where id = v_list;
+  msgs := public._push_collect();
+  if jsonb_array_length(msgs) <> 1 then
+    raise exception 'ECHEC: % notifications au lieu de 1 : %', jsonb_array_length(msgs), msgs;
+  end if;
+  if msgs->0->>'endpoint' <> ep_guest
+     or msgs->0->>'body' <> '2 nouvelles idées dans « Liste notif »'
+     or msgs->0->>'url' <> '#/s/' || sh then
+    raise exception 'ECHEC: contenu de notification inattendu : %', msgs->0;
+  end if;
+  if msgs::text ~ ow then
+    raise exception 'ECHEC: le lien propriétaire fuit dans une notification';
+  end if;
+  if jsonb_array_length(public._push_collect()) <> 0 then
+    raise exception 'ECHEC: notification envoyée deux fois';
+  end if;
+
+  -- Pastille « nouvelles idées » et badges « Nouveau » pour Léa
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest)::text, true);
+  select x into v_shared from jsonb_array_elements(public.my_lists()->'shared') x where x->>'share_secret' = sh;
+  if (v_shared->>'new_count')::int <> 2 or not (v_shared->>'notify')::boolean then
+    raise exception 'ECHEC: pastille incorrecte : %', v_shared;
+  end if;
+  v_view := public.shared_get_list(sh);
+  if (select count(*) from jsonb_array_elements(v_view->'items') i where (i->>'is_new')::boolean) <> 2
+     or not (v_view->>'notify')::boolean then
+    raise exception 'ECHEC: badges « Nouveau » incorrects : %', v_view;
+  end if;
+  select x into v_shared from jsonb_array_elements(public.my_lists()->'shared') x where x->>'share_secret' = sh;
+  if (v_shared->>'new_count')::int <> 0 then
+    raise exception 'ECHEC: la pastille ne disparaît pas après la visite';
+  end if;
+  -- Un invité sans compte ne voit ni badge ni réglage
+  perform set_config('request.jwt.claims', '', true);
+  v_view := public.shared_get_list(sh);
+  if v_view::text ~ '"is_new": true' or (v_view->>'notify')::boolean or (v_view->>'is_member')::boolean then
+    raise exception 'ECHEC: infos de membre pour un invité sans compte';
+  end if;
+
+  -- Léa a déjà vu la nouvelle idée avant l'envoi : pas de notification inutile
+  perform public.owner_upsert_item(ow, 'Idée 3');
+  update public.list_members set last_seen_at = now() + interval '1 second' where list_id = v_list and user_id = u_guest;
+  update public.lists set notify_last = now() - interval '20 minutes' where id = v_list;
+  if jsonb_array_length(public._push_collect()) <> 0 then
+    raise exception 'ECHEC: notification pour une idée déjà vue';
+  end if;
+  if (select notify_since from public.lists where id = v_list) is not null then
+    raise exception 'ECHEC: compteur de notification non remis à zéro';
+  end if;
+
+  -- Désabonnement de la liste, puis de l'appareil
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest)::text, true);
+  perform public.set_list_notify(sh, false);
+  perform public.owner_upsert_item(ow, 'Idée 4');
+  update public.lists set notify_last = now() - interval '20 minutes' where id = v_list;
+  if jsonb_array_length(public._push_collect()) <> 0 then
+    raise exception 'ECHEC: notification après désabonnement';
+  end if;
+  perform public.push_unsubscribe(ep_guest);
+  if exists (select 1 from public.push_subscriptions where endpoint = ep_guest) then
+    raise exception 'ECHEC: push_unsubscribe sans effet';
+  end if;
+  perform set_config('request.jwt.claims', '', true);
+
+  -- Envoi sans pg_net (tests locaux) : sans effet ni erreur ; réglage invalide refusé
+  perform public._push_tick();
+  begin
+    perform public._push_setup('https://evil.example/functions/v1/x', repeat('a', 40));
+    raise exception 'ECHEC: _push_setup accepte une adresse quelconque';
+  exception when others then
+    if sqlerrm !~ '^URL invalide' then raise; end if;
+  end;
+
+  -- Purge : appareil inactif depuis 12 mois oublié
+  update public.push_subscriptions set seen_at = now() - interval '13 months' where endpoint = ep_other;
+  perform public._purge_inactive();
+  if exists (select 1 from public.push_subscriptions where endpoint = ep_other) then
+    raise exception 'ECHEC: abonnement inactif non purgé';
+  end if;
+
+  delete from public.lists where id = v_list;
+  delete from public.rate_events;
+end $$;
+
 set local role anon;
 
 do $$
@@ -391,7 +571,49 @@ begin
   end;
   perform public.owner_delete_list(ow2);
 
-  -- 14. Limites de création de listes -----------------------------------------
+  -- 14. Notifications : rien d'accessible sans compte, rien d'interne -----------
+  begin
+    perform 1 from public.push_subscriptions;
+    raise exception 'ECHEC: push_subscriptions lisible par anon';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from public.app_settings;
+    raise exception 'ECHEC: app_settings lisible par anon';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from public.push_requests;
+    raise exception 'ECHEC: push_requests lisible par anon';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.push_subscribe('https://fcm.googleapis.com/fcm/send/anon-test', 'B' || repeat('A', 86), repeat('A', 22));
+    raise exception 'ECHEC: push_subscribe appelable sans compte';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.set_list_notify(repeat('x', 43), true);
+    raise exception 'ECHEC: set_list_notify appelable sans compte';
+  exception when insufficient_privilege then null; end;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest, 'role', 'authenticated')::text, true);
+  begin
+    perform public._push_collect();
+    raise exception 'ECHEC: _push_collect appelable';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public._push_tick();
+    raise exception 'ECHEC: _push_tick appelable';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public._push_setup('https://x.supabase.co/functions/v1/x', repeat('a', 40));
+    raise exception 'ECHEC: _push_setup appelable';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from public.app_settings;
+    raise exception 'ECHEC: app_settings lisible par un compte';
+  exception when insufficient_privilege then null; end;
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('role', 'anon', true);
+
+  -- 15. Limites de création de listes -----------------------------------------
   -- Par visiteur (IP simulée via l'en-tête que Supabase fournit) : 5 par heure.
   perform set_config('request.headers', '{"cf-connecting-ip":"203.0.113.7"}', true);
   for n in 1..5 loop

@@ -3,6 +3,7 @@
 // sur la page sans hash : on mémorise la page de départ et on la restaure ensuite.
 
 import { getClient } from './api.js';
+import { forgetDevice } from './push.js';
 
 const RETURN_KEY = 'papillote.returnTo';
 let current = null;
@@ -72,5 +73,7 @@ export async function signInWithGoogle() {
 
 export async function signOut() {
   const sb = await getClient();
+  // cet appareil ne doit plus recevoir les notifications de ce compte
+  await forgetDevice().catch(() => {});
   await sb.auth.signOut();
 }

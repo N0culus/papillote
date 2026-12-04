@@ -55,5 +55,8 @@ jobs:
           if grep -rnE "\.(inner|outer)HTML\s*\+?=|insertAdjacentHTML\(|document\.write\(|\beval\(|new Function\(" js --include=*.js --exclude-dir=vendor; then
             echo "::error::API dangereuse (XSS) détectée"; exit 1
           fi
-      - name: Edge Function (deno check)
-        run: docker run --rm -v "$PWD":/app:ro -w /app denoland/deno:latest deno check supabase/functions/fetch-product-info/index.ts
+      - name: Edge Functions (deno check) + chiffrement Web Push (vecteur RFC 8291)
+        run: |
+          docker run --rm -v "$PWD":/app:ro -w /app denoland/deno:latest sh -c '
+            deno check supabase/functions/fetch-product-info/index.ts supabase/functions/send-notifications/index.ts &&
+            deno test supabase/functions/send-notifications/'
