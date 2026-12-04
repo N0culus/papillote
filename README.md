@@ -304,6 +304,8 @@ Pour un simple test, sans toucher à la production : `docker run --rm -d --name 
 
 Papillote est une **PWA** : elle s'installe depuis le navigateur, gratuitement, sans store.
 
+Le site le propose tout seul : un bouton **📲 Installer** dans l'en-tête et une carte « Papillote sur ton écran d'accueil » (sur l'accueil et dans les listes partagées, masquable 30 jours avec « Plus tard »). Quand le navigateur le permet (Chrome, Edge, Samsung Internet), le bouton ouvre directement sa fenêtre d'installation ; sinon (iPhone, Firefox), il affiche le mode d'emploi pas à pas. Rien ne s'affiche une fois l'appli installée.
+
 - **Android (Chrome)** : ouvre le site → menu ⋮ → **Installer l'application** (ou « Ajouter à l'écran d'accueil »).
 - **iPhone / iPad (Safari)** : ouvre le site → bouton Partager ⬆️ → **Sur l'écran d'accueil**.
 

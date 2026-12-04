@@ -2,6 +2,7 @@
 // L'appareil donne au serveur une adresse push (Google, Mozilla, Apple ou Microsoft selon le
 // navigateur) et deux clés publiques ; les messages sont chiffrés pour lui seul.
 import * as api from './api.js';
+import { isIos, isStandalone } from './install.js';
 
 function b64urlToBytes(s) {
   const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -14,9 +15,6 @@ function bytesToB64url(buf) {
   for (const b of new Uint8Array(buf)) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-
-const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
 /**
  * 'ok' | 'denied' (bloquées par l'utilisateur) | 'ios-install' (iPhone : installer l'appli d'abord)

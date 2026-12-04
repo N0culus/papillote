@@ -8,6 +8,7 @@ import { h, formatPrice, hostOf, toast, announce, debounce } from '../utils.js';
 import { shell, skeletonCards, errorState, googleButton } from './ui.js';
 import { currentUser, firstName } from '../auth.js';
 import { pushSupport, enablePush } from '../push.js';
+import { install, installCard } from '../install.js';
 
 const PUSH_HELP = {
   'ios-install': 'Sur iPhone et iPad, ajoute d’abord Papillote à l’écran d’accueil (bouton Partager → « Sur l’écran d’accueil »), puis ouvre-la depuis son icône.',
@@ -132,6 +133,11 @@ export async function sharedView(root, { secret }, ctx) {
         toast('Plus de notification pour cette liste.');
       } else {
         const support = await pushSupport();
+        if (support === 'ios-install') {
+          install(); // mode d'emploi « Sur l'écran d'accueil »
+          btn.disabled = false;
+          return;
+        }
         if (support !== 'ok') {
           toast(PUSH_HELP[support] ?? PUSH_HELP.unsupported, 'warn');
           btn.disabled = false;
@@ -179,6 +185,9 @@ export async function sharedView(root, { secret }, ctx) {
   main.replaceChildren(
     heroEl,
     accountBar,
+    installCard({
+      hint: user ? null : 'Conseil : connecte-toi d’abord avec Google, tu retrouveras cette liste dans l’appli sans avoir à garder le lien.',
+    }),
     h(
       'div',
       { class: 'card panel name-bar' },

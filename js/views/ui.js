@@ -1,6 +1,7 @@
 // Éléments d'interface partagés entre les vues.
 import { h, toast } from '../utils.js';
 import { currentUser, firstName, signInWithGoogle, signOut } from '../auth.js';
+import { installHeaderButton } from '../install.js';
 
 export function googleButton(label = 'Se connecter avec Google', cls = 'btn btn-ghost btn-small') {
   return h(
@@ -56,7 +57,7 @@ export function shell(root, { headerRight = null } = {}) {
       h('img', { src: 'assets/logo.svg', alt: '', width: 44, height: 29 }),
       h('span', null, 'Papillote'),
     ),
-    h('div', { class: 'header-right' }, headerRight, accountArea()),
+    h('div', { class: 'header-right' }, headerRight, installHeaderButton(), accountArea()),
   );
   const main = h('main', { id: 'main', class: 'container', tabindex: '-1' });
   const footer = h(

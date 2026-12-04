@@ -6,6 +6,7 @@ import { setTheme, OCCASION_LABELS } from '../theme.js';
 import { h, copyText, confirmDialog, toast, ownerLink } from '../utils.js';
 import { shell, errorState, skeletonCards, googleButton } from './ui.js';
 import { currentUser, firstName } from '../auth.js';
+import { installCard } from '../install.js';
 
 export async function homeView(root, _params, ctx) {
   setTheme('autre');
@@ -31,7 +32,7 @@ export async function homeView(root, _params, ctx) {
 
   if (user) {
     const accountBox = h('div', null, skeletonCards(2));
-    main.append(accountBox, createForm());
+    main.append(installCard(), accountBox, createForm());
     await renderAccount(accountBox, ctx);
     return;
   }
@@ -45,6 +46,7 @@ export async function homeView(root, _params, ctx) {
       googleButton('Se connecter avec Google', 'btn btn-primary'),
       h('p', { class: 'hint' }, 'Facultatif : tu peux aussi tout faire sans compte, avec les liens.'),
     ),
+    installCard(),
     createForm(),
     deviceLists(store.getLists()),
     openByLink(),
