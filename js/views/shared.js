@@ -4,7 +4,8 @@ import * as store from '../store.js';
 import * as realtime from '../realtime.js';
 import { navigate } from '../router.js';
 import { setTheme, burst, OCCASION_LABELS } from '../theme.js';
-import { h, formatPrice, hostOf, toast, announce, debounce } from '../utils.js';
+import { h, formatPrice, hostOf, toast, announce, debounce, itemSpecs, shareLink } from '../utils.js';
+import { showQr } from '../qr.js';
 import { shell, skeletonCards, errorState, googleButton } from './ui.js';
 import { currentUser, firstName } from '../auth.js';
 import { pushSupport, enablePush } from '../push.js';
@@ -206,6 +207,7 @@ export async function sharedView(root, { secret }, ctx) {
     heroEl.replaceChildren(
       h('h1', null, h('span', { 'aria-hidden': 'true' }, `${occ.emoji} `), data.title),
       h('p', { class: 'lead' }, 'Choisis un cadeau et clique « Je le prends » : les autres invités le voient tout de suite, pour éviter les doublons. Chut, la personne concernée ne verra rien !'),
+      h('button', { class: 'btn btn-ghost btn-small', type: 'button', onclick: () => showQr({ url: shareLink(secret), title: data.title }) }, '📱 QR code pour la famille'),
     );
 
     const active = document.activeElement?.id;
@@ -229,7 +231,7 @@ export async function sharedView(root, { secret }, ctx) {
 
     return h(
       'article',
-      { class: `card item-card${taken ? ' is-taken' : ''}`, 'aria-labelledby': `t-${item.id}` },
+      { class: `card item-card${taken ? ' is-taken' : ''}${item.favorite ? ' is-favorite' : ''}`, 'aria-labelledby': `t-${item.id}` },
       h('div', { class: 'item-media' }, media),
       h(
         'div',
@@ -239,9 +241,11 @@ export async function sharedView(root, { secret }, ctx) {
           'div',
           { class: 'meta' },
           item.price != null ? h('span', { class: 'price' }, formatPrice(item.price)) : null,
+          item.favorite ? h('span', { class: 'badge badge-fav' }, '⭐ Coup de cœur') : null,
           item.kind === 'group' ? h('span', { class: 'badge badge-group' }, 'Cadeau à plusieurs') : null,
           newIds.has(item.id) ? h('span', { class: 'badge badge-new' }, '✨ Nouveau') : null,
         ),
+        itemSpecs(item) ? h('p', { class: 'specs' }, itemSpecs(item)) : null,
         item.note ? h('p', { class: 'note' }, item.note) : null,
         item.url
           ? h('a', { class: 'product-link', href: item.url, target: '_blank', rel: 'noopener noreferrer nofollow' }, `Voir le produit (${hostOf(item.url)}) ↗`)

@@ -201,6 +201,12 @@ Rien n'est supprimé : le schéma ajoute seulement des colonnes facultatives (`l
 - Un invité connecté qui ouvre un lien de partage voit la liste s'ajouter à « Partagées avec moi ».
 - Par prudence, fais une sauvegarde avant : *Database → Backups*, ou un export du *Table Editor*.
 
+### Détails des idées, QR code, suppression de compte
+
+- **⭐ Coup de cœur** : bouton étoile sur chaque idée (ou case dans le formulaire) ; tes proches la voient mise en évidence. Champs **Taille** et **Couleur** (40 caractères max) affichés sous le titre.
+- **📱 QR code** du lien de partage (page de ta liste, et dans la liste côté invités) : à scanner avec l'appareil photo, à enregistrer ou envoyer en image. Généré dans le navigateur par [qrcode-generator](js/vendor/qrcode/) hébergé dans le dépôt (intégrité npm vérifiée), aucun service externe.
+- **Supprimer mon compte** (bas de l'accueil, connecté) : confirmation en écrivant SUPPRIMER. Efface le compte Google rattaché, ses listes (idées et réservations comprises), ses listes partagées, ses appareils et les invitations à son adresse ; ses réservations chez les autres restent, détachées du compte. Fonction `delete_my_account()`, testée dans `tests/security.sql`. C'est aussi ce qu'exigent le Play Store et l'App Store.
+
 ### Nouveautés et notifications
 
 Pour les personnes connectées qui ont une liste dans « Partagées avec moi » :

@@ -166,3 +166,8 @@ export function confirmDialog({ title, message, confirmLabel = 'Confirmer', dang
     dlg.showModal();
   });
 }
+
+/** « Taille : M · Couleur : bleu » (vide si aucun des deux). */
+export function itemSpecs(item) {
+  return [item.size && `Taille : ${item.size}`, item.color && `Couleur : ${item.color}`].filter(Boolean).join(' · ');
+}

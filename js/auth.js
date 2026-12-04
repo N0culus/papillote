@@ -2,7 +2,7 @@
 // Le routage utilise le hash (#/...), donc le retour de Google arrive en "?code=..."
 // sur la page sans hash : on mémorise la page de départ et on la restaure ensuite.
 
-import { getClient } from './api.js';
+import { getClient, deleteMyAccount } from './api.js';
 import { forgetDevice } from './push.js';
 
 const RETURN_KEY = 'papillote.returnTo';
@@ -76,4 +76,14 @@ export async function signOut() {
   // cet appareil ne doit plus recevoir les notifications de ce compte
   await forgetDevice().catch(() => {});
   await sb.auth.signOut();
+}
+
+/** Suppression définitive du compte (et de ses listes), puis déconnexion de cet appareil. */
+export async function deleteAccount() {
+  const sb = await getClient();
+  await forgetDevice().catch(() => {});
+  const result = await deleteMyAccount();
+  // le compte n'existe plus côté serveur : on efface seulement la session locale
+  await sb.auth.signOut({ scope: 'local' }).catch(() => {});
+  return result;
 }

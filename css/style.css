@@ -367,3 +367,25 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .install-steps li + li { margin-top: 0.35rem; }
 .ios-share { display: inline-block; border: 1.5px solid currentColor; border-radius: 4px; padding: 0 0.25rem; font-size: 0.85em; line-height: 1.3; }
 @media (max-width: 420px) { .install-icon { display: none; } }
+
+/* ---- Coup de cœur, taille / couleur ---- */
+.badge-fav { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); color: var(--text); border-color: var(--accent); }
+.item-card.is-favorite { box-shadow: 0 0 0 2px var(--accent), var(--shadow); }
+.specs { margin: 0.4rem 0 0; font-weight: 600; font-size: 0.92rem; }
+.star { font-size: 1.15rem; line-height: 1; min-width: 2.5rem; }
+.star.is-on { color: var(--accent); border-color: var(--accent); }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0 1rem; }
+.check { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.75rem 0 1rem; cursor: pointer; font-weight: 600; }
+.check input { width: 1.25rem; height: 1.25rem; margin-top: 0.15rem; accent-color: var(--primary); flex: none; }
+.check .hint { font-weight: 400; }
+
+/* ---- QR code ---- */
+.qr-box { background: #fff; border-radius: var(--radius-sm); padding: 0.5rem; margin: 0.75rem auto; width: min(100%, 18rem); }
+.qr-box .qr { display: block; width: 100%; height: auto; }
+.qr-caption { text-align: center; font-weight: 700; margin: 0 0 0.5rem; }
+
+/* ---- Mon compte ---- */
+.account-zone p { margin: 0.4rem 0; }
+.dialog ul { padding-left: 1.2rem; }
+.dialog form > label { display: block; font-weight: 600; margin: 0.75rem 0 0.35rem; }
+.dialog form > input { width: 100%; margin-bottom: 1rem; }

@@ -218,6 +218,100 @@ begin
   delete from public.rate_events;
 end $$;
 
+-- Coup de cœur / taille / couleur, et suppression de compte (en administrateur,
+-- auth.uid() simulé avec request.jwt.claims)
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data) values
+  ('44444444-4444-4444-8444-444444444444', 'Partant@Test.invalid', now(), '{"full_name":"Partant Test"}');
+
+do $$
+declare
+  u_leaving constant uuid := '44444444-4444-4444-8444-444444444444';
+  u_guest   constant uuid := '22222222-2222-4222-8222-222222222222';
+  other jsonb;   -- liste de quelqu'un d'autre (sans compte)
+  mine jsonb;    -- liste du compte qui part
+  it jsonb;
+  it2 jsonb;
+  res jsonb;
+  v jsonb;
+begin
+  -- Détails d'une idée
+  other := public.create_list('Liste d''un autre', 'autre');
+  it := public.owner_upsert_item(other->>'owner_secret', 'Pull', p_size => ' M ', p_color => 'Bleu nuit', p_favorite => true);
+  if not (it->>'favorite')::boolean or it->>'size' <> 'M' or it->>'color' <> 'Bleu nuit' then
+    raise exception 'ECHEC: coup de cœur / taille / couleur non enregistrés : %', it;
+  end if;
+  -- modification sans préciser le coup de cœur : il est conservé
+  it := public.owner_upsert_item(other->>'owner_secret', 'Pull', (it->>'id')::uuid, p_size => 'L');
+  if not (it->>'favorite')::boolean or it->>'size' <> 'L' or it->>'color' is not null then
+    raise exception 'ECHEC: modification incorrecte : %', it;
+  end if;
+  begin
+    perform public.owner_upsert_item(other->>'owner_secret', 'Pull', p_size => repeat('x', 41));
+    raise exception 'ECHEC: taille de plus de 40 caractères acceptée';
+  exception when others then
+    if sqlerrm <> 'invalid_input' then raise; end if;
+  end;
+  perform public.owner_set_favorite(other->>'owner_secret', (it->>'id')::uuid, false);
+  v := public.shared_get_list(other->>'share_secret');
+  if (v->'items'->0->>'favorite')::boolean or v->'items'->0->>'size' <> 'L' then
+    raise exception 'ECHEC: vue invité sans les détails : %', v->'items'->0;
+  end if;
+  if (public.owner_get_list(other->>'owner_secret')->'items'->0->>'favorite')::boolean then
+    raise exception 'ECHEC: coup de cœur non retiré';
+  end if;
+  -- coup de cœur sur l'idée d'une autre liste : refusé
+  mine := public.create_list('Autre liste', 'autre');
+  begin
+    perform public.owner_set_favorite(mine->>'owner_secret', (it->>'id')::uuid, true);
+    raise exception 'ECHEC: coup de cœur sur une idée d''une autre liste';
+  exception when others then
+    if sqlerrm <> 'not_found' then raise; end if;
+  end;
+  delete from public.lists where id = (mine->>'id')::uuid;
+
+  -- Un compte crée une liste, rejoint celle d'un autre, réserve, active les notifications
+  perform set_config('request.jwt.claims', json_build_object('sub', u_leaving)::text, true);
+  mine := public.create_list('Ma liste à moi', 'noel');
+  it2 := public.owner_upsert_item(mine->>'owner_secret', 'Livre');
+  perform public.join_list(other->>'share_secret');
+  res := public.shared_reserve(other->>'share_secret', (it->>'id')::uuid, 'Partant');
+  perform public.push_subscribe('https://fcm.googleapis.com/fcm/send/partant-1', 'B' || repeat('A', 86), repeat('A', 22));
+  -- une invitation à son adresse traîne, et Léa a la liste du compte
+  insert into public.list_invites (list_id, email) values ((other->>'id')::uuid, 'partant@test.invalid');
+  perform set_config('request.jwt.claims', json_build_object('sub', u_guest)::text, true);
+  perform public.join_list(mine->>'share_secret');
+
+  -- Suppression du compte
+  perform set_config('request.jwt.claims', json_build_object('sub', u_leaving)::text, true);
+  v := public.delete_my_account();
+  if (v->>'lists')::int <> 1 then raise exception 'ECHEC: listes supprimées : %', v; end if;
+  perform set_config('request.jwt.claims', '', true);
+
+  if exists (select 1 from auth.users where id = u_leaving) then
+    raise exception 'ECHEC: le compte existe encore';
+  end if;
+  if exists (select 1 from public.lists where id = (mine->>'id')::uuid)
+     or exists (select 1 from public.items where id = (it2->>'id')::uuid) then
+    raise exception 'ECHEC: les listes du compte n''ont pas été supprimées';
+  end if;
+  if exists (select 1 from public.list_members where user_id = u_leaving)
+     or exists (select 1 from public.push_subscriptions where user_id = u_leaving)
+     or exists (select 1 from public.list_invites where email = 'partant@test.invalid') then
+    raise exception 'ECHEC: des données du compte subsistent';
+  end if;
+  -- la liste de l'autre et la réservation restent, mais détachées du compte
+  if not exists (select 1 from public.reservations
+                  where id = (res->>'reservation_id')::uuid and user_id is null) then
+    raise exception 'ECHEC: réservation chez un autre perdue ou encore liée au compte';
+  end if;
+  if not exists (select 1 from public.lists where id = (other->>'id')::uuid) then
+    raise exception 'ECHEC: la liste d''un autre a été supprimée';
+  end if;
+
+  delete from public.lists where id = (other->>'id')::uuid;
+  delete from public.rate_events;
+end $$;
+
 set local role anon;
 
 do $$
@@ -348,7 +442,7 @@ begin
     raise exception 'ECHEC: une information de réservation fuit vers le propriétaire';
   end if;
   select string_agg(k, ',' order by k) into keys from jsonb_object_keys(owner_view->'items'->0) k;
-  if keys <> 'id,image_url,kind,note,position,price,title,url' then
+  if keys <> 'color,favorite,id,image_url,kind,note,position,price,size,title,url' then
     raise exception 'ECHEC: champs inattendus côté propriétaire: %', keys;
   end if;
 
@@ -587,6 +681,10 @@ begin
   begin
     perform public.push_subscribe('https://fcm.googleapis.com/fcm/send/anon-test', 'B' || repeat('A', 86), repeat('A', 22));
     raise exception 'ECHEC: push_subscribe appelable sans compte';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.delete_my_account();
+    raise exception 'ECHEC: delete_my_account appelable sans compte';
   exception when insufficient_privilege then null; end;
   begin
     perform public.set_list_notify(repeat('x', 43), true);

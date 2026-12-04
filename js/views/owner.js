@@ -7,9 +7,11 @@ import { setTheme, OCCASION_LABELS } from '../theme.js';
 import {
   h, formatPrice, hostOf, copyText, downloadText, confirmDialog, toast, announce, debounce,
   ownerLink, shareLink,
+  itemSpecs,
 } from '../utils.js';
 import { shell, skeletonCards, errorState, googleButton } from './ui.js';
 import { currentUser } from '../auth.js';
+import { showQr } from '../qr.js';
 
 export async function ownerView(root, { secret }, ctx) {
   setTheme('autre');
@@ -173,6 +175,7 @@ export async function ownerView(root, { secret }, ctx) {
                   'Partager…',
                 )
               : null,
+            h('button', { class: 'btn btn-ghost btn-small', type: 'button', onclick: () => showQr({ url: shareUrl, title: l.title }) }, '📱 QR code'),
           ),
         ),
         h(
@@ -445,13 +448,27 @@ export async function ownerView(root, { secret }, ctx) {
           'div',
           { class: 'meta' },
           item.price != null ? h('span', null, formatPrice(item.price)) : null,
+          item.favorite ? h('span', { class: 'badge badge-fav' }, '⭐ Coup de cœur') : null,
           item.kind === 'group' ? h('span', { class: 'badge badge-group' }, 'Cagnotte') : null,
+          itemSpecs(item) ? h('span', { class: 'muted' }, itemSpecs(item)) : null,
           item.url ? h('span', { class: 'muted' }, hostOf(item.url)) : null,
         ),
       ),
       h(
         'div',
         { class: 'row wrap actions' },
+        h(
+          'button',
+          {
+            class: `btn btn-ghost btn-small star${item.favorite ? ' is-on' : ''}`,
+            type: 'button',
+            'aria-pressed': String(!!item.favorite),
+            'aria-label': `Coup de cœur pour « ${item.title} »`,
+            title: item.favorite ? 'Retirer le coup de cœur' : 'Marquer comme coup de cœur',
+            onclick: (e) => toggleFavorite(item, e.currentTarget),
+          },
+          item.favorite ? '★' : '☆',
+        ),
         h('button', { class: 'btn btn-ghost btn-small', type: 'button', disabled: index === 0, 'aria-label': `Monter « ${item.title} »`, onclick: () => move(item.id, -1) }, '↑'),
         h('button', { class: 'btn btn-ghost btn-small', type: 'button', disabled: index === total - 1, 'aria-label': `Descendre « ${item.title} »`, onclick: () => move(item.id, 1) }, '↓'),
         h('button', { class: 'btn btn-ghost btn-small', type: 'button', 'aria-label': `Modifier « ${item.title} »`, onclick: () => openForm(item) }, 'Modifier'),
@@ -477,6 +494,19 @@ export async function ownerView(root, { secret }, ctx) {
       ul.insertBefore(dragging, e.clientY < rect.top + rect.height / 2 ? li : li.nextSibling);
     });
     return li;
+  }
+
+  async function toggleFavorite(item, btn) {
+    btn.disabled = true;
+    try {
+      await api.ownerSetFavorite(secret, item.id, !item.favorite);
+      notifyGuests();
+      toast(item.favorite ? 'Coup de cœur retiré' : 'Coup de cœur ⭐ : tes proches le verront en évidence');
+      await reload();
+    } catch (e) {
+      toast(e.message, 'error');
+      btn.disabled = false;
+    }
   }
 
   async function persistOrder(ul) {
@@ -532,13 +562,16 @@ export async function ownerView(root, { secret }, ctx) {
   // ------------------------------------------------------------- formulaire
   function openForm(item) {
     state.editingId = item?.id ?? null;
-    const v = { title: item?.title ?? '', url: item?.url ?? '', price: item?.price ?? '', note: item?.note ?? '', image_url: item?.image_url ?? '', kind: item?.kind ?? 'single' };
+    const v = { title: item?.title ?? '', url: item?.url ?? '', price: item?.price ?? '', note: item?.note ?? '', image_url: item?.image_url ?? '', kind: item?.kind ?? 'single', favorite: !!item?.favorite, size: item?.size ?? '', color: item?.color ?? '' };
 
     const f = {
       url: h('input', { id: 'f-url', type: 'url', maxlength: 2000, placeholder: 'https://…', value: v.url, autocomplete: 'off' }),
       title: h('input', { id: 'f-title', type: 'text', required: true, maxlength: 200, value: v.title }),
       price: h('input', { id: 'f-price', type: 'number', min: '0', max: '1000000', step: '0.01', inputmode: 'decimal', value: v.price }),
-      note: h('textarea', { id: 'f-note', maxlength: 1000, rows: 3, placeholder: 'Taille, couleur, version précise…' }),
+      note: h('textarea', { id: 'f-note', maxlength: 1000, rows: 3, placeholder: 'Modèle précis, où le trouver, alternative…' }),
+      size: h('input', { id: 'f-size', type: 'text', maxlength: 40, placeholder: 'Ex. M, 38, 2 ans', value: v.size, autocomplete: 'off' }),
+      color: h('input', { id: 'f-color', type: 'text', maxlength: 40, placeholder: 'Ex. bleu nuit', value: v.color, autocomplete: 'off' }),
+      favorite: h('input', { id: 'f-fav', type: 'checkbox', checked: v.favorite }),
       image: h('input', { id: 'f-image', type: 'url', maxlength: 2000, placeholder: 'https://…', value: v.image_url, autocomplete: 'off' }),
     };
     f.note.value = v.note;
@@ -615,6 +648,9 @@ export async function ownerView(root, { secret }, ctx) {
               note: f.note.value.trim(),
               image_url: f.image.value.trim(),
               kind,
+              favorite: f.favorite.checked,
+              size: f.size.value.trim(),
+              color: f.color.value.trim(),
             });
             closeForm();
             notifyGuests();
@@ -630,7 +666,14 @@ export async function ownerView(root, { secret }, ctx) {
       h('div', { class: 'field' }, h('label', { for: 'f-url' }, 'Lien du produit (optionnel)'), f.url, h('small', { class: 'hint' }, 'Colle un lien : le titre, l’image et le prix seront récupérés si possible.'), status),
       h('div', { class: 'field' }, h('label', { for: 'f-title' }, 'Titre'), f.title),
       h('div', { class: 'field' }, h('label', { for: 'f-price' }, 'Prix en € (optionnel)'), f.price),
+      h(
+        'div',
+        { class: 'field-row' },
+        h('div', { class: 'field' }, h('label', { for: 'f-size' }, 'Taille (optionnel)'), f.size),
+        h('div', { class: 'field' }, h('label', { for: 'f-color' }, 'Couleur (optionnel)'), f.color),
+      ),
       h('div', { class: 'field' }, h('label', { for: 'f-note' }, 'Note (optionnel)'), f.note),
+      h('label', { class: 'check', for: 'f-fav' }, f.favorite, h('span', null, '⭐ Coup de cœur', h('small', { class: 'hint' }, 'Mis en évidence pour tes proches : « ça me ferait très plaisir ».'))),
       h('div', { class: 'field' }, h('label', { for: 'f-image' }, 'Image (lien, optionnel)'), f.image, preview),
       h(
         'fieldset',

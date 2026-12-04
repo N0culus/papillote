@@ -5,7 +5,7 @@ import { navigate } from '../router.js';
 import { setTheme, OCCASION_LABELS } from '../theme.js';
 import { h, copyText, confirmDialog, toast, ownerLink } from '../utils.js';
 import { shell, errorState, skeletonCards, googleButton } from './ui.js';
-import { currentUser, firstName } from '../auth.js';
+import { currentUser, firstName, displayName, deleteAccount } from '../auth.js';
 import { installCard } from '../install.js';
 
 export async function homeView(root, _params, ctx) {
@@ -32,8 +32,9 @@ export async function homeView(root, _params, ctx) {
 
   if (user) {
     const accountBox = h('div', null, skeletonCards(2));
-    main.append(installCard(), accountBox, createForm());
-    await renderAccount(accountBox, ctx);
+    const accountZone = h('div');
+    main.append(installCard(), accountBox, createForm(), accountZone);
+    await renderAccount(accountBox, ctx, accountZone);
     return;
   }
 
@@ -67,7 +68,7 @@ export async function homeView(root, _params, ctx) {
 
 // ---- Tableau de bord (connecté) ------------------------------------------------
 
-async function renderAccount(box, ctx) {
+async function renderAccount(box, ctx, zone) {
   let data;
   try {
     data = await api.myLists();
@@ -94,6 +95,70 @@ async function renderAccount(box, ctx) {
     ], 'Quand quelqu’un t’envoie un lien de partage, ouvre-le en étant connecté : la liste apparaîtra ici.'),
     ...(unclaimed.length ? [deviceLists(unclaimed, { claim: true })] : []), // jamais de null : replaceChildren l'afficherait
   );
+  zone.replaceChildren(accountSection(data));
+}
+
+// ---- Mon compte : suppression définitive ------------------------------------------
+
+function accountSection(data) {
+  return h(
+    'section',
+    { class: 'danger-zone account-zone', 'aria-labelledby': 'account-title' },
+    h('h2', { id: 'account-title' }, 'Mon compte'),
+    h('p', null, `Compte Google : ${displayName()}.`),
+    h('p', { class: 'hint' }, 'Supprimer ton compte efface aussi tes listes (avec leurs idées et réservations), tes listes « partagées avec moi » et tes notifications. C’est définitif.'),
+    h('button', { class: 'btn btn-danger btn-small', type: 'button', onclick: () => confirmDeleteAccount(data) }, 'Supprimer mon compte'),
+  );
+}
+
+function confirmDeleteAccount(data) {
+  if (typeof HTMLDialogElement === 'undefined') return;
+  const WORD = 'SUPPRIMER';
+  const input = h('input', { id: 'del-confirm', type: 'text', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const go = h('button', { class: 'btn btn-danger', type: 'submit', disabled: true }, 'Supprimer définitivement');
+  input.addEventListener('input', () => (go.disabled = input.value.trim().toUpperCase() !== WORD));
+  const n = data.owned.length;
+  const dlg = h(
+    'dialog',
+    { class: 'dialog', 'aria-labelledby': 'del-title' },
+    h(
+      'form',
+      {
+        method: 'dialog',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          if (input.value.trim().toUpperCase() !== WORD) return;
+          go.disabled = true;
+          try {
+            await deleteAccount();
+            for (const l of data.owned) store.removeList(l.owner_secret);
+            dlg.close();
+            toast('Ton compte et tes listes ont été supprimés. Au revoir 👋', 'success');
+            navigate('#/');
+          } catch (err) {
+            toast(err.message, 'error');
+            go.disabled = false;
+          }
+        },
+      },
+      h('h2', { id: 'del-title' }, 'Supprimer ton compte ?'),
+      h(
+        'ul',
+        null,
+        h('li', null, n === 0 ? 'Tu n’as aucune liste à toi.' : n === 1 ? 'Ta liste sera supprimée, avec ses idées et les réservations de tes proches.' : `Tes ${n} listes seront supprimées, avec leurs idées et les réservations de tes proches.`),
+        h('li', null, 'Les listes partagées avec toi disparaissent de ton compte (elles restent accessibles par leur lien).'),
+        h('li', null, 'Tes réservations chez les autres restent, sous le prénom que tu as saisi.'),
+        h('li', null, 'Les notifications s’arrêtent.'),
+      ),
+      h('label', { for: 'del-confirm' }, `Pour confirmer, écris ${WORD} :`),
+      input,
+      h('div', { class: 'row end' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => dlg.close() }, 'Annuler'), go),
+    ),
+  );
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  input.focus();
 }
 
 function listSection(title, id, lists, actions, emptyText) {

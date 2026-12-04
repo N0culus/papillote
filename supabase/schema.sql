@@ -211,6 +211,11 @@ create table if not exists public.list_invites (
 );
 create index if not exists list_invites_email_idx on public.list_invites (email);
 
+-- ---- Détails des idées : coup de cœur, taille, couleur -------------------------
+alter table public.items add column if not exists favorite boolean not null default false;
+alter table public.items add column if not exists size  text check (size is null or char_length(size) <= 40);
+alter table public.items add column if not exists color text check (color is null or char_length(color) <= 40);
+
 -- ---- Nouveautés et notifications push ----------------------------------------
 -- Dernière visite d'un membre (pastille « nouvelles idées », badges « Nouveau »)
 -- et son choix d'être prévenu des ajouts sur cette liste.
@@ -472,7 +477,10 @@ begin
             'note', i.note,
             'image_url', i.image_url,
             'kind', i.kind,
-            'position', i.position
+            'position', i.position,
+            'favorite', i.favorite,
+            'size', i.size,
+            'color', i.color
           )
           order by i.position, i.created_at
         )
@@ -523,6 +531,9 @@ end;
 $$;
 
 -- Crée (p_item_id null) ou modifie un article.
+-- Ancienne signature (avant coup de cœur / taille / couleur) : remplacée ci-dessous.
+drop function if exists public.owner_upsert_item(text, text, uuid, text, numeric, text, text, text);
+
 create or replace function public.owner_upsert_item(
   p_owner_secret text,
   p_title text,
@@ -531,7 +542,10 @@ create or replace function public.owner_upsert_item(
   p_price numeric default null,
   p_note text default null,
   p_image_url text default null,
-  p_kind text default 'single'
+  p_kind text default 'single',
+  p_favorite boolean default null,  -- null = inchangé (modification) / non (ajout)
+  p_size text default null,
+  p_color text default null
 )
 returns jsonb
 language plpgsql
@@ -544,6 +558,8 @@ declare
   v_url text := public._url(p_url);
   v_image text := public._url(p_image_url);
   v_note text := public._txt(p_note, 1000, false, true);
+  v_size text := public._txt(p_size, 40, false);
+  v_color text := public._txt(p_color, 40, false);
   v_price numeric(10, 2);
   v_item public.items;
 begin
@@ -568,10 +584,11 @@ begin
       raise exception 'limit_reached';
     end if;
 
-    insert into public.items (list_id, title, url, price, note, image_url, kind, position)
+    insert into public.items (list_id, title, url, price, note, image_url, kind, position, favorite, size, color)
     values (
       v_list, v_title, v_url, v_price, v_note, v_image, p_kind,
-      coalesce((select max(position) from public.items where list_id = v_list), 0) + 1
+      coalesce((select max(position) from public.items where list_id = v_list), 0) + 1,
+      coalesce(p_favorite, false), v_size, v_color
     )
     returning * into v_item;
     -- nouvelle idée : notification groupée aux membres abonnés (voir _push_collect)
@@ -581,7 +598,8 @@ begin
   else
     update public.items
        set title = v_title, url = v_url, price = v_price, note = v_note,
-           image_url = v_image, kind = p_kind
+           image_url = v_image, kind = p_kind,
+           favorite = coalesce(p_favorite, favorite), size = v_size, color = v_color
      where id = p_item_id and list_id = v_list
     returning * into v_item;
     if not found then
@@ -612,8 +630,29 @@ begin
     'note', v_item.note,
     'image_url', v_item.image_url,
     'kind', v_item.kind,
-    'position', v_item.position
+    'position', v_item.position,
+    'favorite', v_item.favorite,
+    'size', v_item.size,
+    'color', v_item.color
   );
+end;
+$$;
+
+-- Coup de cœur ⭐ en un clic (sans rouvrir le formulaire).
+create or replace function public.owner_set_favorite(p_owner_secret text, p_item_id uuid, p_on boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_list uuid := public._list_id_by_owner(p_owner_secret);
+begin
+  update public.items set favorite = coalesce(p_on, false)
+   where id = p_item_id and list_id = v_list;
+  if not found then
+    raise exception 'not_found';
+  end if;
 end;
 $$;
 
@@ -705,6 +744,9 @@ begin
             'note', i.note,
             'image_url', i.image_url,
             'kind', i.kind,
+            'favorite', i.favorite,
+            'size', i.size,
+            'color', i.color,
             'reservations', coalesce((
               select jsonb_agg(
                 jsonb_build_object(
@@ -1296,6 +1338,37 @@ begin
 end;
 $$;
 
+-- ---- Suppression du compte (RGPD, exigée par les stores) -----------------------
+-- Efface : le compte Google rattaché (auth.users + identités/sessions en cascade),
+-- les listes dont il est propriétaire (avec articles et réservations), ses listes
+-- « partagées avec moi », ses appareils (notifications), les invitations à son adresse.
+-- Ses réservations dans les listes des AUTRES restent (le prénom saisi fait partie de
+-- leur liste) mais ne sont plus liées à aucun compte.
+create or replace function public.delete_my_account()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_lists int;
+begin
+  if v_uid is null then
+    raise exception 'auth_required';
+  end if;
+  select lower(email) into v_email from auth.users where id = v_uid;
+  delete from public.lists where owner_id = v_uid;
+  get diagnostics v_lists = row_count;
+  if v_email is not null then
+    delete from public.list_invites where email = v_email;
+  end if;
+  delete from auth.users where id = v_uid; -- list_members, push_subscriptions : en cascade
+  return jsonb_build_object('lists', v_lists);
+end;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 6. Droits d'exécution
 --    Supabase accorde EXECUTE à anon/authenticated par défaut sur les nouvelles
@@ -1323,7 +1396,8 @@ revoke all on function public.create_list(text, text)                           
 revoke all on function public.owner_get_list(text)                                        from public, anon, authenticated;
 revoke all on function public.owner_update_list(text, text, text)                         from public, anon, authenticated;
 revoke all on function public.owner_delete_list(text)                                     from public, anon, authenticated;
-revoke all on function public.owner_upsert_item(text, text, uuid, text, numeric, text, text, text) from public, anon, authenticated;
+revoke all on function public.owner_upsert_item(text, text, uuid, text, numeric, text, text, text, boolean, text, text) from public, anon, authenticated;
+revoke all on function public.owner_set_favorite(text, uuid, boolean)                     from public, anon, authenticated;
 revoke all on function public.owner_delete_item(text, uuid)                               from public, anon, authenticated;
 revoke all on function public.owner_reorder_items(text, uuid[])                           from public, anon, authenticated;
 revoke all on function public.shared_get_list(text)                                       from public, anon, authenticated;
@@ -1344,7 +1418,8 @@ grant execute on function public.create_list(text, text)                        
 grant execute on function public.owner_get_list(text)                                        to anon, authenticated;
 grant execute on function public.owner_update_list(text, text, text)                         to anon, authenticated;
 grant execute on function public.owner_delete_list(text)                                     to anon, authenticated;
-grant execute on function public.owner_upsert_item(text, text, uuid, text, numeric, text, text, text) to anon, authenticated;
+grant execute on function public.owner_upsert_item(text, text, uuid, text, numeric, text, text, text, boolean, text, text) to anon, authenticated;
+grant execute on function public.owner_set_favorite(text, uuid, boolean)                     to anon, authenticated;
 grant execute on function public.owner_delete_item(text, uuid)                               to anon, authenticated;
 grant execute on function public.owner_reorder_items(text, uuid[])                           to anon, authenticated;
 grant execute on function public.shared_get_list(text)                                       to anon, authenticated;
@@ -1356,6 +1431,8 @@ grant execute on function public.my_lists()                                     
 grant execute on function public.claim_list(text)                                            to authenticated;
 grant execute on function public.join_list(text)                                             to authenticated;
 grant execute on function public.leave_list(text)                                            to authenticated;
+revoke all on function public.delete_my_account()                                            from public, anon, authenticated;
+grant execute on function public.delete_my_account()                                         to authenticated;
 
 -- Notifications : utilisateurs connectés uniquement
 revoke all on function public.push_subscribe(text, text, text)                               from public, anon, authenticated;

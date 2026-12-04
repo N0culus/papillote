@@ -104,7 +104,13 @@ export const ownerUpsertItem = (ownerSecret, item) =>
     p_note: item.note || null,
     p_image_url: item.image_url || null,
     p_kind: item.kind,
+    p_favorite: !!item.favorite,
+    p_size: item.size || null,
+    p_color: item.color || null,
   });
+
+export const ownerSetFavorite = (ownerSecret, itemId, on) =>
+  rpc('owner_set_favorite', { p_owner_secret: ownerSecret, p_item_id: itemId, p_on: on });
 
 export const ownerDeleteItem = (ownerSecret, itemId) =>
   rpc('owner_delete_item', { p_owner_secret: ownerSecret, p_item_id: itemId });
@@ -141,6 +147,8 @@ export const myLists = () => rpc('my_lists', {});
 export const claimList = (ownerSecret) => rpc('claim_list', { p_owner_secret: ownerSecret });
 export const joinList = (shareSecret) => rpc('join_list', { p_share_secret: shareSecret });
 export const leaveList = (shareSecret) => rpc('leave_list', { p_share_secret: shareSecret });
+/** Supprime définitivement le compte connecté et ses listes. */
+export const deleteMyAccount = () => rpc('delete_my_account', {});
 
 // ---- Notifications push (comptes connectés) -------------------------------------
 

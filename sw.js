@@ -3,7 +3,7 @@
 // (listes, réservations, temps réel) sont d'une autre origine et ne passent pas par ici.
 // Stratégie "réseau d'abord" : on a toujours la dernière version quand on est en ligne.
 
-const CACHE = 'papillote-shell-v5';
+const CACHE = 'papillote-shell-v6';
 const SHELL = [
   './',
   'index.html',
@@ -16,6 +16,8 @@ const SHELL = [
   'js/auth.js',
   'js/push.js',
   'js/install.js',
+  'js/qr.js',
+  'js/vendor/qrcode/qrcode.js',
   'assets/icon-192.png',
   'js/realtime.js',
   'js/router.js',
